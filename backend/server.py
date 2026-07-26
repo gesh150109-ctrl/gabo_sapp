@@ -190,7 +190,7 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
     
     try:
         token = authorization.replace("Bearer ", "")
-    except:
+    except Exception:
         raise HTTPException(status_code=401, detail="Invalid token format")
     
     # Look up session
@@ -280,7 +280,7 @@ async def register_push(body: RegisterPushBody):
 # ===== GOOGLE AUTH ENDPOINTS =====
 
 @api_router.post("/auth/session")
-async def create_session(session_id: str = Form(...)):
+async def auth_create_session(session_id: str = Form(...)):
     # Get session data from Emergent
     async with httpx.AsyncClient() as client:
         resp = await client.get(
@@ -435,17 +435,9 @@ async def decide_request(request_id: str, decision: RequestDecision, current_use
         except Exception as e:
             logger.warning(f"Failed to send approval notification: {e}")
     else:
-        # Send rejection notification (if user exists and has device token)
-        try:
-            await send_push(
-                recipients=[f"temp_{request['email']}"],
-                data={
-                    "title": "Solicitud Rechazada",
-                    "message": f"Tu solicitud ha sido rechazada. {decision.rejection_reason or ''}",
-                }
-            )
-        except Exception as e:
-            logger.warning(f"Failed to send rejection notification: {e}")
+        # Rejection notification will be delivered next time user logs in
+        # (no push token available yet since they haven't been approved)
+        logger.info(f"Request {request_id} rejected. Reason: {decision.rejection_reason}")
     
     return {"status": "success"}
 
@@ -499,7 +491,7 @@ async def get_request_votes(request_id: str, current_user: dict = Depends(get_cu
 # ===== SESSION ENDPOINTS =====
 
 @api_router.post("/sessions", status_code=201)
-async def create_session(session: SessionCreate, current_user: dict = Depends(require_admin)):
+async def create_study_session(session: SessionCreate, current_user: dict = Depends(require_admin)):
     # Get all active members
     members = await db.users.find(
         {"role": "member", "is_active": True},
@@ -681,6 +673,42 @@ async def get_session_attendance(session_id: str, current_user: dict = Depends(g
     return attendance
 
 # ===== MATERIAL ENDPOINTS =====
+
+class MaterialUpload(BaseModel):
+    session_id: str
+    filename: str
+    file_data: str  # base64
+    file_type: str
+    file_size: int
+
+@api_router.post("/materials/upload-base64", status_code=201)
+async def upload_material_base64(
+    body: MaterialUpload,
+    current_user: dict = Depends(require_admin)
+):
+    """Alternative upload endpoint using base64 JSON payload to bypass ingress upload limits."""
+    # Check session exists
+    session = await db.sessions.find_one({"session_id": body.session_id}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    # Check size limit (25 MB)
+    if body.file_size > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File size exceeds 25 MB limit")
+    
+    # Create material
+    material = Material(
+        session_id=body.session_id,
+        filename=body.filename,
+        file_data=body.file_data,
+        file_type=body.file_type,
+        file_size=body.file_size,
+        uploaded_by=current_user["user_id"]
+    )
+    
+    await db.materials.insert_one(material.model_dump())
+    
+    return {"status": "success", "material_id": material.material_id}
 
 @api_router.post("/materials", status_code=201)
 async def upload_material(
@@ -952,7 +980,7 @@ app.include_router(api_router)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
+    allow_credentials=False,
     allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],

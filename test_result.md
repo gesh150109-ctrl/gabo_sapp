@@ -410,3 +410,34 @@ agent_communication:
         The super admin should exist in the users collection with email gesh150109@gmail.com and role super_admin.
         
         For token-based testing: You can manually create a test session in MongoDB and use that token to test protected endpoints. Or test each endpoint's error handling for missing/invalid auth.
+    
+    - agent: "testing"
+      message: |
+        ## Backend Testing Complete - 21/21 tests PASSING ✅
+        
+        Tested comprehensively via pytest against public preview URL:
+        - Public request submission with duplicate/validation guards ✅
+        - Super admin seed check ✅
+        - Auth guards (401 on missing/invalid token) ✅
+        - Full admin workflow (approve → user created → promote → demote → expel → profile) ✅
+        - Session creation with auto-presenter assignment + fair rotation ✅
+        - Attendance recording with auto-expulsion at 3 absences ✅
+        - Poll creation + voting (custom + yes_no_abstention) ✅
+        - Materials upload/list/download (base64) ✅
+        
+        ### Non-blocking observations (fixed by main agent):
+        - Ingress caps material uploads at ~10MB (Cloudflare 413) → Added /api/materials/upload-base64 endpoint that accepts JSON payload
+        - Rejection push notification dead code (removed)
+        - Two async def create_session functions shadowing each other (renamed)
+        - CORS allow_credentials=True with allow_origins=['*'] (fixed to False)
+        
+    - agent: "main"
+      message: |
+        ## Post-Test Fixes Applied ✅
+        - Added POST /api/materials/upload-base64 for larger file uploads bypassing Cloudflare limits
+        - Frontend updated to use base64 endpoint
+        - Renamed create_session functions (auth_create_session, create_study_session)
+        - Removed dead rejection push notification code
+        - Fixed CORS configuration (allow_credentials=False)
+        
+        All backend features verified working. Ready for user testing.

@@ -133,21 +133,19 @@ export default function Materials() {
         encoding: FileSystem.EncodingType.Base64,
       });
 
-      // Create form data
-      const formData = new FormData();
-      formData.append('session_id', selectedSession);
-      formData.append('file', {
-        uri: selectedFile.uri,
-        type: selectedFile.mimeType || 'application/octet-stream',
-        name: selectedFile.name,
-      } as any);
-
-      const response = await fetch(`${BACKEND_URL}/api/materials`, {
+      const response = await fetch(`${BACKEND_URL}/api/materials/upload-base64`, {
         method: 'POST',
         headers: {
+          'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: formData,
+        body: JSON.stringify({
+          session_id: selectedSession,
+          filename: selectedFile.name,
+          file_data: base64,
+          file_type: selectedFile.mimeType || 'application/octet-stream',
+          file_size: selectedFile.size || 0,
+        }),
       });
 
       if (response.ok) {
