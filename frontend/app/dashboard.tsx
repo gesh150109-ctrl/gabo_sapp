@@ -173,6 +173,15 @@ export default function Dashboard() {
 
           <TouchableOpacity
             style={styles.menuItem}
+            onPress={() => router.push('/announcements' as any)}
+          >
+            <Ionicons name="megaphone" size={24} color="#00D9FF" />
+            <Text style={styles.menuItemText}>Comunicados</Text>
+            <Ionicons name="chevron-forward" size={24} color="#666" />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.menuItem}
             onPress={() => router.push('/sessions' as any)}
           >
             <Ionicons name="calendar" size={24} color="#00D9FF" />

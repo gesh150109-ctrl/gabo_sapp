@@ -134,6 +134,15 @@ class PresenterHistory(BaseModel):
     session_id: str
     presented_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+class Announcement(BaseModel):
+    announcement_id: str = Field(default_factory=lambda: f"ann_{uuid.uuid4().hex[:12]}")
+    title: str
+    content: str
+    priority: str = "normal"  # normal, important, urgent
+    created_by: str
+    created_by_name: str
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
 # ===== REQUEST MODELS =====
 
 class RequestCreate(BaseModel):
@@ -176,6 +185,11 @@ class UserUpdate(BaseModel):
     full_name: Optional[str] = None
     phone_number: Optional[str] = None
     profile_picture: Optional[str] = None
+
+class AnnouncementCreate(BaseModel):
+    title: str
+    content: str
+    priority: str = "normal"
 
 class RegisterPushBody(BaseModel):
     user_id: str
@@ -930,6 +944,59 @@ async def expel_member(user_id: str, current_user: dict = Depends(require_admin)
     except Exception as e:
         logger.warning(f"Failed to send expulsion notification: {e}")
     
+    return {"status": "success"}
+
+# ===== ANNOUNCEMENT ENDPOINTS =====
+
+@api_router.post("/announcements", status_code=201)
+async def create_announcement(announcement: AnnouncementCreate, current_user: dict = Depends(require_admin)):
+    if announcement.priority not in ["normal", "important", "urgent"]:
+        raise HTTPException(status_code=400, detail="Invalid priority")
+    
+    announcement_obj = Announcement(
+        title=announcement.title,
+        content=announcement.content,
+        priority=announcement.priority,
+        created_by=current_user["user_id"],
+        created_by_name=current_user["full_name"]
+    )
+    
+    await db.announcements.insert_one(announcement_obj.model_dump())
+    
+    # Send push notification to all active members
+    try:
+        members = await db.users.find(
+            {"is_active": True},
+            {"_id": 0, "user_id": 1}
+        ).to_list(1000)
+        
+        member_ids = [m["user_id"] for m in members if m["user_id"] != current_user["user_id"]]
+        
+        priority_emoji = "📢" if announcement.priority == "normal" else "⚠️" if announcement.priority == "important" else "🚨"
+        
+        await send_push(
+            recipients=member_ids,
+            data={
+                "title": f"{priority_emoji} Nuevo Comunicado",
+                "message": announcement.title,
+                "action_url": "/announcements"
+            }
+        )
+    except Exception as e:
+        logger.warning(f"Failed to send announcement notification: {e}")
+    
+    return announcement_obj
+
+@api_router.get("/announcements")
+async def get_announcements(current_user: dict = Depends(get_current_user)):
+    announcements = await db.announcements.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    return announcements
+
+@api_router.delete("/announcements/{announcement_id}")
+async def delete_announcement(announcement_id: str, current_user: dict = Depends(require_admin)):
+    result = await db.announcements.delete_one({"announcement_id": announcement_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Announcement not found")
     return {"status": "success"}
 
 # ===== PROFILE ENDPOINTS =====
