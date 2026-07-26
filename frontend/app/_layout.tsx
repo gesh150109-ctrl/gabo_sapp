@@ -4,7 +4,7 @@ import { useEffect } from "react";
 import { LogBox, Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as Linking from "expo-linking";
-
+import { testSupabaseConnection } from "@/src/lib/test-supabase";
 import { useIconFonts } from "@/src/hooks/use-icon-fonts";
 import { AuthProvider } from "@/src/contexts/AuthContext";
 
@@ -35,9 +35,14 @@ if (Platform.OS === "android") {
 
 function RootLayoutContent() {
   const router = useRouter();
-
+useEffect(() => {
+  testSupabaseConnection().catch((error) => {
+    console.error("Prueba de Supabase:", error);
+  });
+}, []);
   useEffect(() => {
     if (Platform.OS === "web") return;
+
 
     // Warm tap - user taps notification while app is open
     const tapSub = Notifications.addNotificationResponseReceivedListener(
