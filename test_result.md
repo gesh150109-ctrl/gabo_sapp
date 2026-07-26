@@ -101,3 +101,312 @@
 #====================================================================================================
 # Testing Data - Main Agent and testing sub agent both should log testing data below this section
 #====================================================================================================
+
+user_problem_statement: |
+  Create a mobile app for managing a study circle (ByteCode) that allows:
+  - New users to submit membership requests with full name, university code, email, phone
+  - All members vote on new applications (yes/no/abstention)
+  - Only administrators can approve/reject requests
+  - Users login with Google OAuth (Emergent) after approval
+  - Push notifications for approvals/rejections
+  - Admins can designate other admins (only super admin can remove admin privileges)
+  - Sessions with location, time, and auto-assigned presenters (2-3 per session, no repetition)
+  - Voting/Polls system (yes/no/abstention or custom options)
+  - Attendance tracking with auto-expulsion at 3 absences
+  - Materials upload/download (PDF, Word, PPT, up to 25MB)
+  - Profile editing
+  - Members list with role management
+  - Super Admin: Gabriel Shahuano (gesh150109@gmail.com)
+
+backend:
+  - task: "Membership Request Submission (Public)"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Implemented POST /api/requests endpoint that allows anyone (no auth) to submit a membership request with full_name, email, university_code, phone_number. Should reject duplicates."
+
+  - task: "Google OAuth Authentication"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Implemented POST /api/auth/session for Google OAuth via Emergent Auth. GET /api/auth/me for current user. POST /api/auth/logout. Uses Bearer token from Authorization header. Super admin Gabriel Shahuano (gesh150109@gmail.com) is auto-seeded on startup."
+
+  - task: "Admin Request Management"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "GET /api/requests lists all requests (admin only). POST /api/requests/{request_id}/decide accepts decision (approved/rejected) and optional rejection_reason. Creates user when approved. Sends push notification."
+
+  - task: "Voting on Membership Requests"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "POST /api/votes allows members to vote (yes/no/abstention) on pending requests. Updates existing vote if user already voted. GET /api/votes/request/{request_id} returns all votes with voter names."
+
+  - task: "Session Management with Auto-Presenter Assignment"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "POST /api/sessions creates session (admin only). Auto-assigns 2-3 presenters using rotation algorithm (sorted by presentation count ascending). GET /api/sessions lists all sessions with presenter names. Records presenter_history for tracking."
+
+  - task: "Attendance Tracking with Auto-Expulsion"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "POST /api/attendance records attendance for a session (admin only). Takes session_id and list of user_ids who attended. Increments absences_count for absent members. Auto-expels (sets is_active=false) members with 3+ absences. Sends push notifications."
+
+  - task: "Materials Upload/Download"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "POST /api/materials uploads file (multipart/form-data). 25MB size limit enforced. Stored as base64 in MongoDB. GET /api/materials/session/{session_id} lists materials (excludes file_data). GET /api/materials/{material_id} returns file for download."
+
+  - task: "Polls/Votaciones System"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "POST /api/polls creates poll (admin only) with custom options or yes_no_abstention. GET /api/polls lists polls with vote counts and user's vote. POST /api/poll-votes allows voting."
+
+  - task: "Member Management (Promote/Demote/Expel)"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "GET /api/members lists all members. POST /api/members/{user_id}/promote (admin only) promotes to admin. POST /api/members/{user_id}/demote (SUPER ADMIN ONLY) removes admin role. POST /api/members/{user_id}/expel (admin only) sets is_active=false."
+
+  - task: "Profile Update"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "PUT /api/profile allows user to update their full_name, phone_number, profile_picture. Returns updated user."
+
+  - task: "Push Notification Registration"
+    implemented: true
+    working: "NA"
+    file: "/app/backend/server.py"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: true
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "POST /api/register-push accepts user_id, platform, device_token. Registers with Emergent push service. send_push helper sends notifications on approval, rejection, presenter assignment, expulsion, and new polls."
+
+frontend:
+  - task: "Landing/Login Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/index.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Landing screen with Google OAuth login button and 'Solicitar Ingreso' button for new applicants. Uses LinearGradient background."
+
+  - task: "Membership Application Form"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/apply.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Form to submit membership request. Fields: full_name, email, university_code, phone_number. Shows success alert on submission."
+
+  - task: "Dashboard"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/dashboard.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Main dashboard showing user info, role, statistics (members, requests, sessions, polls), and navigation menu to all features."
+
+  - task: "Requests Management Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/requests.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Shows pending and processed requests. Admin can approve/reject with reason. Shows vote counts."
+
+  - task: "Sessions Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/sessions.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Lists all sessions with title, date, time, location, presenters. Admins can create new sessions via modal."
+
+  - task: "Polls/Votaciones Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/polls.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Lists all polls with vote counts and progress bars. Users can vote. Admins can create yes_no_abstention or custom polls."
+
+  - task: "Members Management Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/members.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Lists active and inactive members. Admins can promote members to admin, expel members. Super admin can demote admins."
+
+  - task: "Materials Upload/Download Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/materials.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Lists materials grouped by session. Admins can upload files (up to 25MB) using DocumentPicker. Users can download files."
+
+  - task: "Attendance Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/attendance.tsx"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Admin selects session, then marks each member present/absent. Shows warning for members at risk (2+ absences). Confirms before submission."
+
+  - task: "Profile Screen"
+    implemented: true
+    working: "NA"
+    file: "/app/frontend/app/profile.tsx"
+    stuck_count: 0
+    priority: "medium"
+    needs_retesting: false
+    status_history:
+        - working: "NA"
+          agent: "main"
+          comment: "Shows user profile with role badge. Allows editing full_name and phone_number. Shows absences count with warning at 2+."
+
+metadata:
+  created_by: "main_agent"
+  version: "1.0"
+  test_sequence: 0
+  run_ui: false
+
+test_plan:
+  current_focus:
+    - "Membership Request Submission (Public)"
+    - "Google OAuth Authentication"
+    - "Admin Request Management"
+    - "Voting on Membership Requests"
+    - "Session Management with Auto-Presenter Assignment"
+    - "Attendance Tracking with Auto-Expulsion"
+    - "Materials Upload/Download"
+    - "Polls/Votaciones System"
+    - "Member Management (Promote/Demote/Expel)"
+    - "Profile Update"
+  stuck_tasks: []
+  test_all: false
+  test_priority: "high_first"
+
+agent_communication:
+    - agent: "main"
+      message: |
+        Backend fully implemented for ByteCode Study Circle app. All endpoints created:
+        - Public: POST /api/requests (membership application)
+        - Auth: Google OAuth via Emergent (super admin Gabriel already seeded)
+        - Requests, Votes, Sessions, Attendance, Materials, Polls, Members, Profile
+        
+        Please test all backend endpoints. For auth-protected endpoints, since we can't do actual Google OAuth in curl:
+        1. First verify they return 401 without auth token
+        2. Test the public POST /api/requests endpoint thoroughly (validation, duplicates, etc.)
+        3. Verify MongoDB connectivity by checking super admin was seeded
+        
+        The super admin should exist in the users collection with email gesh150109@gmail.com and role super_admin.
+        
+        For token-based testing: You can manually create a test session in MongoDB and use that token to test protected endpoints. Or test each endpoint's error handling for missing/invalid auth.
