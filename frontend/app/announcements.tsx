@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
+  Platform,
   StyleSheet,
   TouchableOpacity,
   ScrollView,
@@ -115,7 +116,17 @@ export default function Announcements() {
     }
   };
 
-  const handleDelete = (announcementId: string, title: string) => {
+  const handleDelete = async (
+  announcementId: string,
+  title: string
+) => {
+  let confirmed = true;
+
+  if (Platform.OS === 'web') {
+    confirmed = window.confirm(
+      `¿Estás seguro que deseas eliminar "${title}"?`
+    );
+  } else {
     Alert.alert(
       'Eliminar Comunicado',
       `¿Estás seguro que deseas eliminar "${title}"?`,
@@ -124,33 +135,74 @@ export default function Announcements() {
         {
           text: 'Eliminar',
           style: 'destructive',
-          onPress: async () => {
-            try {
-              const token = await storage.secureGet('session_token', null);
-              if (!token) return;
-
-              const response = await fetch(
-                `${BACKEND_URL}/api/announcements/${announcementId}`,
-                {
-                  method: 'DELETE',
-                  headers: { Authorization: `Bearer ${token}` },
-                }
-              );
-
-              if (response.ok) {
-                await fetchAnnouncements();
-              } else {
-                Alert.alert('Error', 'Error al eliminar comunicado');
-              }
-            } catch (error) {
-              console.error('Delete error:', error);
-              Alert.alert('Error', 'Error de conexión');
-            }
+          onPress: () => {
+            void deleteAnnouncement(announcementId);
           },
         },
       ]
     );
-  };
+
+    return;
+  }
+
+  if (confirmed) {
+    await deleteAnnouncement(announcementId);
+  }
+};
+
+const deleteAnnouncement = async (announcementId: string) => {
+  try {
+    const token = await storage.secureGet('session_token', null);
+
+    if (!token) {
+      if (Platform.OS === 'web') {
+        window.alert('No se encontró una sesión activa.');
+      } else {
+        Alert.alert('Error', 'No se encontró una sesión activa.');
+      }
+
+      return;
+    }
+
+    const response = await fetch(
+      `${BACKEND_URL}/api/announcements/${announcementId}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    if (response.ok) {
+      await fetchAnnouncements();
+      return;
+    }
+
+    let message = 'Error al eliminar comunicado';
+
+    try {
+      const error = await response.json();
+      message = error.detail || message;
+    } catch {
+      // El servidor no devolvió JSON.
+    }
+
+    if (Platform.OS === 'web') {
+      window.alert(message);
+    } else {
+      Alert.alert('Error', message);
+    }
+  } catch (error) {
+    console.error('Delete error:', error);
+
+    if (Platform.OS === 'web') {
+      window.alert('Error de conexión');
+    } else {
+      Alert.alert('Error', 'Error de conexión');
+    }
+  }
+};
 
   const formatDate = (dateString: string) => {
     const date = new Date(dateString);
@@ -166,7 +218,13 @@ export default function Announcements() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton} testID="announcements-back-button">
+        <TouchableOpacity onPress={() => {
+  if (router.canGoBack()) {
+    router.back();
+  } else {
+    router.replace('/dashboard');
+  }
+}} style={styles.backButton} testID="announcements-back-button">
           <Ionicons name="arrow-back" size={24} color="#00D9FF" />
         </TouchableOpacity>
         <Text style={styles.title}>Comunicados</Text>

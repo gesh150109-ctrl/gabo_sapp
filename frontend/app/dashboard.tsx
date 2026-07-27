@@ -6,7 +6,8 @@ import {
   TouchableOpacity,
   ScrollView,
   RefreshControl,
-  Alert,
+    Alert,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '@/src/contexts/AuthContext';
@@ -83,25 +84,52 @@ export default function Dashboard() {
     setRefreshing(false);
   };
 
-  const handleLogout = () => {
-    Alert.alert('Cerrar Sesión', '¿Estás seguro que deseas cerrar sesión?', [
-      { text: 'Cancelar', style: 'cancel' },
+  const handleLogout = async () => {
+  if (Platform.OS === 'web') {
+    const confirmed = window.confirm(
+      '¿Estás seguro que deseas cerrar sesión?',
+    );
+
+    if (confirmed) {
+      await logout();
+    }
+
+    return;
+  }
+
+  Alert.alert(
+    'Cerrar Sesión',
+    '¿Estás seguro que deseas cerrar sesión?',
+    [
+      {
+        text: 'Cancelar',
+        style: 'cancel',
+      },
       {
         text: 'Cerrar Sesión',
         style: 'destructive',
-        onPress: logout,
+        onPress: () => {
+          void logout();
+        },
       },
-    ]);
-  };
+    ],
+  );
+};
 
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#00D9FF" />
-        }
-      >
+  contentContainerStyle={styles.scrollContent}
+  refreshControl={
+    Platform.OS !== 'web' ? (
+      <RefreshControl
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        tintColor="#00D9FF"
+      />
+    ) : undefined
+  }
+>
         <View style={styles.header}>
           <View>
             <Text style={styles.greeting}>¡Hola, {user?.full_name?.split(' ')[0]}!</Text>

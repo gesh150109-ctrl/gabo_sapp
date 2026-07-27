@@ -29,6 +29,7 @@ interface Poll {
   user_voted: boolean;
   user_vote_option?: number;
   created_at: string;
+  ends_at?: string | null;
 }
 
 export default function Polls() {
@@ -177,11 +178,74 @@ export default function Polls() {
       Alert.alert('Error', 'Error de conexión');
     }
   };
+  const handleClosePoll = async (
+  pollId: string,
+  pollTitle: string
+) => {
+  const confirmed =
+    typeof window === 'undefined' ||
+    window.confirm(
+      `¿Estás seguro de que deseas cerrar la votación "${pollTitle}"? Después de cerrarla nadie podrá votar.`
+    );
+
+  if (!confirmed) return;
+
+  try {
+    const token = await storage.secureGet('session_token', null);
+    if (!token) return;
+
+    const response = await fetch(
+      `${BACKEND_URL}/api/polls/${pollId}/close`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    if (response.ok) {
+      const message = 'Votación cerrada correctamente';
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Éxito', message);
+      }
+
+      await fetchPolls();
+    } else {
+      const error = await response.json();
+      const message =
+        error.detail || 'No se pudo cerrar la votación';
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Error', message);
+      }
+    }
+  } catch (error) {
+    console.error('Close poll error:', error);
+
+    if (typeof window !== 'undefined') {
+      window.alert('Error de conexión');
+    } else {
+      Alert.alert('Error', 'Error de conexión');
+    }
+  }
+};
 
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+        <TouchableOpacity onPress={() => {
+  if (router.canGoBack()) {
+    router.back();
+  } else {
+    router.replace('/dashboard');
+  }
+}} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color="#00D9FF" />
         </TouchableOpacity>
         <Text style={styles.title}>Votaciones</Text>
@@ -207,9 +271,43 @@ export default function Polls() {
             <Text style={styles.emptyText}>No hay votaciones activas</Text>
           </View>
         ) : (
-          polls.map((poll) => (
+          polls.map((poll) => {
+           const isClosed =
+           Boolean(poll.ends_at) &&
+            new Date(poll.ends_at as string).getTime() <= Date.now();
+
+          return(
             <View key={poll.poll_id} style={styles.pollCard}>
               <Text style={styles.pollTitle}>{poll.title}</Text>
+              {isClosed && (
+  <View
+    style={{
+      alignSelf: 'flex-start',
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: 'rgba(244, 67, 54, 0.15)',
+      borderWidth: 1,
+      borderColor: '#F44336',
+      borderRadius: 12,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      marginTop: 8,
+      marginBottom: 6,
+      gap: 5,
+    }}
+  >
+    <Ionicons name="lock-closed" size={14} color="#F44336" />
+    <Text
+      style={{
+        color: '#F44336',
+        fontSize: 12,
+        fontWeight: 'bold',
+      }}
+    >
+      Votación cerrada
+    </Text>
+  </View>
+)}
               {poll.description && (
                 <Text style={styles.pollDescription}>{poll.description}</Text>
               )}
@@ -221,14 +319,21 @@ export default function Polls() {
                   const isSelected = poll.user_vote_option === index;
 
                   return (
-                    <TouchableOpacity
-                      key={index}
-                      style={[
-                        styles.optionButton,
-                        isSelected && styles.optionButtonSelected,
-                      ]}
-                      onPress={() => handleVote(poll.poll_id, index)}
-                    >
+                   <TouchableOpacity
+  key={index}
+  style={[
+    styles.optionButton,
+    isSelected && styles.optionButtonSelected,
+    isClosed && { opacity: 0.65 },
+  ]}
+  disabled={isClosed}
+  onPress={() => {
+    if (!isClosed) {
+      handleVote(poll.poll_id, index);
+    }
+  }}
+>
+                    
                       <View style={styles.optionContent}>
                         <View style={styles.optionLeft}>
                           {isSelected && (
@@ -272,10 +377,42 @@ export default function Polls() {
                     <Text style={styles.votedText}>Ya votaste</Text>
                   </View>
                 )}
+                {isAdmin && !isClosed && (
+  <TouchableOpacity
+    onPress={() => handleClosePoll(poll.poll_id, poll.title)}
+    style={{
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: 'rgba(244, 67, 54, 0.15)',
+      borderWidth: 1,
+      borderColor: '#F44336',
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      gap: 5,
+    }}
+  >
+    <Ionicons
+      name="lock-closed-outline"
+      size={16}
+      color="#F44336"
+    />
+    <Text
+      style={{
+        color: '#F44336',
+        fontSize: 12,
+        fontWeight: 'bold',
+      }}
+    >
+      Cerrar votación
+    </Text>
+  </TouchableOpacity>
+)}
               </View>
             </View>
-          ))
-        )}
+          );
+        })
+      )}
       </ScrollView>
 
       <Modal

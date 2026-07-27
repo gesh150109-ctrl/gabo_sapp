@@ -9,6 +9,7 @@ import {
   Alert,
   Modal,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useAuth } from '@/src/contexts/AuthContext';
@@ -129,9 +130,35 @@ export default function Materials() {
       if (!token) return;
 
       // Read file as base64
-      const base64 = await FileSystem.readAsStringAsync(selectedFile.uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
+     let base64: string;
+
+if (Platform.OS === 'web') {
+  const fileResponse = await fetch(selectedFile.uri);
+  const blob = await fileResponse.blob();
+
+  base64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.onloadend = () => {
+      const result = reader.result;
+
+      if (typeof result !== 'string') {
+        reject(new Error('No se pudo leer el archivo'));
+        return;
+      }
+
+      const commaIndex = result.indexOf(',');
+      resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
+    };
+
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+} else {
+  base64 = await FileSystem.readAsStringAsync(selectedFile.uri, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+}
 
       const response = await fetch(`${BACKEND_URL}/api/materials/upload-base64`, {
         method: 'POST',
@@ -181,12 +208,37 @@ export default function Materials() {
         const data = await response.json();
         
         // Save file to device
-        const fileUri = FileSystem.documentDirectory + filename;
-        await FileSystem.writeAsStringAsync(fileUri, data.file_data, {
-          encoding: FileSystem.EncodingType.Base64,
-        });
+        if (Platform.OS === 'web') {
+  const binaryString = atob(data.file_data);
+  const bytes = new Uint8Array(binaryString.length);
 
-        Alert.alert('Éxito', `Archivo descargado: ${filename}`);
+  for (let i = 0; i < binaryString.length; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+
+  const blob = new Blob([bytes], {
+    type: data.file_type || 'application/octet-stream',
+  });
+
+  const downloadUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+
+  link.href = downloadUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+
+  URL.revokeObjectURL(downloadUrl);
+} else {
+  const fileUri = FileSystem.documentDirectory + filename;
+
+  await FileSystem.writeAsStringAsync(fileUri, data.file_data, {
+    encoding: FileSystem.EncodingType.Base64,
+  });
+
+  Alert.alert('Éxito', `Archivo descargado: ${filename}`);
+}
       } else {
         Alert.alert('Error', 'Error al descargar material');
       }
@@ -227,7 +279,13 @@ export default function Materials() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+        <TouchableOpacity onPress={() => {
+  if (router.canGoBack()) {
+    router.back();
+  } else {
+    router.replace('/dashboard');
+  }
+}} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color="#00D9FF" />
         </TouchableOpacity>
         <Text style={styles.title}>Materiales</Text>

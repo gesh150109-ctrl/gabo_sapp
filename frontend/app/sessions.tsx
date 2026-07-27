@@ -28,6 +28,7 @@ interface Session {
   presenters: string[];
   presenter_names: string[];
   created_at: string;
+  status: 'scheduled' | 'completed' | 'cancelled';
 }
 
 export default function Sessions() {
@@ -36,6 +37,7 @@ export default function Sessions() {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [editingSession, setEditingSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(false);
   const [formData, setFormData] = useState({
     title: '',
@@ -46,6 +48,55 @@ export default function Sessions() {
   });
 
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  const handleDeleteSession = async (session: Session) => {
+  const confirmed =
+    typeof window === 'undefined' ||
+    window.confirm(
+      `¿Eliminar la sesión "${session.title}"?\n\nEsta acción no se puede deshacer.`
+    );
+
+  if (!confirmed) return;
+
+  try {
+    const token = await storage.secureGet('session_token', null);
+    if (!token) return;
+
+    const response = await fetch(
+      `${BACKEND_URL}/api/sessions/${session.session_id}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || 'No se pudo eliminar la sesión');
+    }
+
+    if (typeof window !== 'undefined') {
+      window.alert('Sesión eliminada correctamente');
+    } else {
+      Alert.alert('Éxito', 'Sesión eliminada correctamente');
+    }
+
+    await fetchSessions();
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Error al eliminar la sesión';
+
+    if (typeof window !== 'undefined') {
+      window.alert(message);
+    } else {
+      Alert.alert('Error', message);
+    }
+  }
+};
 
   const fetchSessions = async () => {
     try {
@@ -74,6 +125,19 @@ export default function Sessions() {
     await fetchSessions();
     setRefreshing(false);
   };
+  const handleOpenEdit = (session: Session) => {
+  setEditingSession(session);
+
+  setFormData({
+    title: session.title,
+    description: session.description || '',
+    location: session.location,
+    date: session.date,
+    time: session.time,
+  });
+
+  setShowCreateModal(true);
+};
 
   const handleCreateSession = async () => {
     if (!formData.title || !formData.location || !formData.date || !formData.time) {
@@ -118,6 +182,115 @@ export default function Sessions() {
       setLoading(false);
     }
   };
+  const handleUpdateSession = async () => {
+  if (!editingSession) return;
+
+  if (!formData.title || !formData.location || !formData.date || !formData.time) {
+    Alert.alert('Error', 'Por favor completa todos los campos obligatorios');
+    return;
+  }
+
+  setLoading(true);
+  const handleDeleteSession = async (session: Session) => {
+  const confirmed =
+    typeof window === 'undefined' ||
+    window.confirm(
+      `¿Eliminar la sesión "${session.title}"?\n\nEsta acción no se puede deshacer.`
+    );
+
+  if (!confirmed) return;
+
+  try {
+    const token = await storage.secureGet('session_token', null);
+    if (!token) return;
+
+    const response = await fetch(
+      `${BACKEND_URL}/api/sessions/${session.session_id}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || 'No se pudo eliminar la sesión');
+    }
+
+    if (typeof window !== 'undefined') {
+      window.alert('Sesión eliminada correctamente');
+    } else {
+      Alert.alert('Éxito', 'Sesión eliminada correctamente');
+    }
+
+    await fetchSessions();
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Error al eliminar la sesión';
+
+    if (typeof window !== 'undefined') {
+      window.alert(message);
+    } else {
+      Alert.alert('Error', message);
+    }
+  }
+};
+
+  try {
+    const token = await storage.secureGet('session_token', null);
+    if (!token) return;
+
+    const response = await fetch(
+      `${BACKEND_URL}/api/sessions/${editingSession.session_id}`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...formData,
+          presenters: editingSession.presenters || [],
+        }),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || 'Error al actualizar la sesión');
+    }
+
+    Alert.alert('Éxito', 'Sesión actualizada correctamente');
+
+    setShowCreateModal(false);
+    setEditingSession(null);
+
+    setFormData({
+      title: '',
+      description: '',
+      location: '',
+      date: '',
+      time: '',
+    });
+
+    await fetchSessions();
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Error de conexión';
+
+    Alert.alert('Error', message);
+  } finally {
+    setLoading(false);
+  }
+};
 
   const handleViewSession = (sessionId: string) => {
     router.push(`/session/${sessionId}` as any);
@@ -126,17 +299,37 @@ export default function Sessions() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+        <TouchableOpacity onPress={() => {
+  if (router.canGoBack()) {
+    router.back();
+  } else {
+    router.replace('/dashboard');
+  }
+}}style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color="#00D9FF" />
         </TouchableOpacity>
         <Text style={styles.title}>Sesiones</Text>
         {isAdmin && (
           <TouchableOpacity
-            onPress={() => setShowCreateModal(true)}
+            onPress={() => {
+             setEditingSession(null);
+
+             setFormData({
+               title: '',
+               description: '',
+               location: '',
+               date: '',
+               time: '',
+             });
+
+             setShowCreateModal(true);
+            }}
             style={styles.addButton}
-          >
+           >
             <Ionicons name="add-circle" size={32} color="#00D9FF" />
           </TouchableOpacity>
+          
+          
         )}
       </View>
 
@@ -167,9 +360,31 @@ export default function Sessions() {
               onPress={() => handleViewSession(session.session_id)}
             >
               <View style={styles.sessionHeader}>
-                <Text style={styles.sessionTitle}>{session.title}</Text>
-                <Ionicons name="chevron-forward" size={24} color="#666" />
-              </View>
+  <View style={{ flex: 1 }}>
+    <View
+      style={[
+        styles.statusBadge,
+        session.status === 'scheduled'
+          ? styles.statusScheduled
+          : session.status === 'completed'
+          ? styles.statusCompleted
+          : styles.statusCancelled,
+      ]}
+    >
+      <Text style={styles.statusBadgeText}>
+        {session.status === 'scheduled'
+          ? 'Programada'
+          : session.status === 'completed'
+          ? 'Completada'
+          : 'Cancelada'}
+      </Text>
+    </View>
+
+    <Text style={styles.sessionTitle}>{session.title}</Text>
+  </View>
+
+  <Ionicons name="chevron-forward" size={24} color="#666" />
+</View>
 
               <View style={styles.sessionInfo}>
                 <View style={styles.infoRow}>
@@ -200,6 +415,31 @@ export default function Sessions() {
                   </Text>
                 </View>
               )}
+              {isAdmin && (
+  <TouchableOpacity
+    style={styles.editButton}
+    onPress={(e) => {
+      e.stopPropagation();
+      handleOpenEdit(session);
+    }}
+  >
+    <Ionicons name="create-outline" size={18} color="#fff" />
+    <Text style={styles.editButtonText}>Editar</Text>
+  </TouchableOpacity>
+)}
+   {isAdmin && (
+  <TouchableOpacity
+    style={styles.deleteButton}
+    onPress={(e) => {
+      e.stopPropagation();
+      handleDeleteSession(session);
+    }}
+  >
+    <Ionicons name="trash-outline" size={18} color="#fff" />
+    <Text style={styles.deleteButtonText}>Eliminar</Text>
+  </TouchableOpacity>
+)}
+
             </TouchableOpacity>
           ))
         )}
@@ -214,8 +454,15 @@ export default function Sessions() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Nueva Sesión</Text>
-              <TouchableOpacity onPress={() => setShowCreateModal(false)}>
+              <Text style={styles.modalTitle}>
+  {editingSession ? 'Editar Sesión' : 'Nueva Sesión'}
+</Text>
+              <TouchableOpacity 
+               onPress={() => {
+                setShowCreateModal(false);
+                setEditingSession(null);
+                }}>
+
                 <Ionicons name="close" size={28} color="#666" />
               </TouchableOpacity>
             </View>
@@ -287,12 +534,16 @@ export default function Sessions() {
 
               <TouchableOpacity
                 style={[styles.submitButton, loading && styles.submitButtonDisabled]}
-                onPress={handleCreateSession}
+                onPress={editingSession ? handleUpdateSession : handleCreateSession}
                 disabled={loading}
               >
                 <Text style={styles.submitButtonText}>
-                  {loading ? 'Creando...' : 'Crear Sesión'}
-                </Text>
+  {loading
+    ? 'Guardando...'
+    : editingSession
+    ? 'Guardar cambios'
+    : 'Crear sesión'}
+</Text>
               </TouchableOpacity>
             </ScrollView>
           </View>
@@ -332,11 +583,13 @@ const styles = StyleSheet.create({
     paddingTop: 0,
   },
   sessionCard: {
-    backgroundColor: '#1a1a2e',
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
-  },
+  backgroundColor: '#151826',
+  borderRadius: 20,
+  padding: 20,
+  marginBottom: 18,
+  borderWidth: 1,
+  borderColor: '#262C40',
+},
   sessionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -344,11 +597,11 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   sessionTitle: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    color: '#fff',
-    flex: 1,
-  },
+  fontSize: 20,
+  fontWeight: '700',
+  color: '#F8FAFC',
+  marginTop: 2,
+},
   sessionInfo: {
     gap: 8,
     marginBottom: 8,
@@ -359,29 +612,30 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   infoText: {
-    color: '#aaa',
-    fontSize: 14,
-  },
+  color: '#CBD5E1',
+  fontSize: 14,
+},
   sessionDescription: {
-    color: '#888',
-    fontSize: 14,
-    marginTop: 8,
-    lineHeight: 20,
-  },
+  color: '#94A3B8',
+  fontSize: 14,
+  lineHeight: 22,
+  marginTop: 10,
+},
   presentersContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(0, 217, 255, 0.1)',
-    padding: 8,
-    borderRadius: 8,
-    gap: 8,
-    marginTop: 12,
-  },
-  presentersText: {
-    color: '#00D9FF',
-    fontSize: 14,
-    flex: 1,
-  },
+  flexDirection: 'row',
+  alignItems: 'center',
+  backgroundColor: 'rgba(59,130,246,0.12)',
+  borderRadius: 12,
+  padding: 12,
+  gap: 8,
+  marginTop: 14,
+},
+
+presentersText: {
+  color: '#60A5FA',
+  fontSize: 14,
+  flex: 1,
+},
   emptyState: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -484,4 +738,63 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
+  statusBadge: {
+  alignSelf: 'flex-start',
+  paddingHorizontal: 12,
+  paddingVertical: 6,
+  borderRadius: 999,
+  marginBottom: 10,
+},
+
+statusScheduled: {
+  backgroundColor: '#10B981',
+},
+
+statusCompleted: {
+  backgroundColor: '#6366F1',
+},
+
+statusCancelled: {
+  backgroundColor: '#EF4444',
+},
+
+statusBadgeText: {
+  color: '#fff',
+  fontSize: 11,
+  fontWeight: '700',
+  letterSpacing: 0.6,
+  textTransform: 'uppercase',
+},
+editButton: {
+  marginTop: 14,
+  backgroundColor: '#F59E0B',
+  borderRadius: 14,
+  paddingVertical: 12,
+  flexDirection: 'row',
+  justifyContent: 'center',
+  alignItems: 'center',
+  gap: 8,
+},
+
+editButtonText: {
+  color: '#fff',
+  fontSize: 15,
+  fontWeight: '700',
+},
+deleteButton: {
+  marginTop: 10,
+  backgroundColor: '#DC2626',
+  borderRadius: 14,
+  paddingVertical: 12,
+  flexDirection: 'row',
+  justifyContent: 'center',
+  alignItems: 'center',
+  gap: 8,
+},
+
+deleteButtonText: {
+  color: '#fff',
+  fontSize: 15,
+  fontWeight: '700',
+},
 });

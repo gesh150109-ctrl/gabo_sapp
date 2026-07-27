@@ -4,9 +4,8 @@ import { useEffect } from "react";
 import { LogBox, Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as Linking from "expo-linking";
-import { testSupabaseConnection } from "@/src/lib/test-supabase";
 import { useIconFonts } from "@/src/hooks/use-icon-fonts";
-import { AuthProvider } from "@/src/contexts/AuthContext";
+import { AuthProvider, useAuth } from "@/src/contexts/AuthContext";
 
 LogBox.ignoreAllLogs(true);
 
@@ -35,11 +34,15 @@ if (Platform.OS === "android") {
 
 function RootLayoutContent() {
   const router = useRouter();
-useEffect(() => {
-  testSupabaseConnection().catch((error) => {
-    console.error("Prueba de Supabase:", error);
-  });
-}, []);
+  const { user, loading } = useAuth();
+    useEffect(() => {
+    if (loading) return;
+
+    if (!user) {
+      router.replace('/');
+    }
+  }, [user, loading, router]);
+
   useEffect(() => {
     if (Platform.OS === "web") return;
 

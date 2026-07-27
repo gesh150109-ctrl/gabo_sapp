@@ -64,121 +64,179 @@ export default function Members() {
     setRefreshing(false);
   };
 
-  const handlePromoteToAdmin = async (memberId: string, memberName: string) => {
-    Alert.alert(
-      'Promover a Administrador',
-      `¿Estás seguro que deseas promover a ${memberName} como administrador?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Promover',
-          onPress: async () => {
-            try {
-              const token = await storage.secureGet('session_token', null);
-              if (!token) return;
-
-              const response = await fetch(
-                `${BACKEND_URL}/api/members/${memberId}/promote`,
-                {
-                  method: 'POST',
-                  headers: { Authorization: `Bearer ${token}` },
-                }
-              );
-
-              if (response.ok) {
-                Alert.alert('Éxito', 'Miembro promovido a administrador');
-                await fetchMembers();
-              } else {
-                const error = await response.json();
-                Alert.alert('Error', error.detail || 'Error al promover miembro');
-              }
-            } catch (error) {
-              console.error('Promote error:', error);
-              Alert.alert('Error', 'Error de conexión');
-            }
-          },
-        },
-      ]
+  const handlePromoteToAdmin = async (
+  memberId: string,
+  memberName: string
+) => {
+  const confirmed =
+    typeof window === 'undefined' ||
+    window.confirm(
+      `¿Estás seguro que deseas promover a ${memberName} como administrador?`
     );
-  };
 
-  const handleDemoteAdmin = async (memberId: string, memberName: string) => {
-    Alert.alert(
-      'Remover Administrador',
-      `¿Estás seguro que deseas remover los privilegios de administrador de ${memberName}?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Remover',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const token = await storage.secureGet('session_token', null);
-              if (!token) return;
+  if (!confirmed) return;
 
-              const response = await fetch(
-                `${BACKEND_URL}/api/members/${memberId}/demote`,
-                {
-                  method: 'POST',
-                  headers: { Authorization: `Bearer ${token}` },
-                }
-              );
+  try {
+    const token = await storage.secureGet('session_token', null);
+    if (!token) return;
 
-              if (response.ok) {
-                Alert.alert('Éxito', 'Privilegios de administrador removidos');
-                await fetchMembers();
-              } else {
-                const error = await response.json();
-                Alert.alert('Error', error.detail || 'Error al remover privilegios');
-              }
-            } catch (error) {
-              console.error('Demote error:', error);
-              Alert.alert('Error', 'Error de conexión');
-            }
-          },
+    const response = await fetch(
+      `${BACKEND_URL}/api/members/${memberId}/promote`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
         },
-      ]
+      }
     );
-  };
 
-  const handleExpelMember = async (memberId: string, memberName: string) => {
-    Alert.alert(
-      'Expulsar Miembro',
-      `¿Estás seguro que deseas expulsar a ${memberName} del círculo?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Expulsar',
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              const token = await storage.secureGet('session_token', null);
-              if (!token) return;
+    if (response.ok) {
+      const message = 'Miembro promovido a administrador';
 
-              const response = await fetch(
-                `${BACKEND_URL}/api/members/${memberId}/expel`,
-                {
-                  method: 'POST',
-                  headers: { Authorization: `Bearer ${token}` },
-                }
-              );
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Éxito', message);
+      }
 
-              if (response.ok) {
-                Alert.alert('Éxito', 'Miembro expulsado del círculo');
-                await fetchMembers();
-              } else {
-                const error = await response.json();
-                Alert.alert('Error', error.detail || 'Error al expulsar miembro');
-              }
-            } catch (error) {
-              console.error('Expel error:', error);
-              Alert.alert('Error', 'Error de conexión');
-            }
-          },
+      await fetchMembers();
+    } else {
+      const error = await response.json();
+      const message =
+        error.detail || 'Error al promover miembro';
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Error', message);
+      }
+    }
+  } catch (error) {
+    console.error('Promote error:', error);
+
+    if (typeof window !== 'undefined') {
+      window.alert('Error de conexión');
+    } else {
+      Alert.alert('Error', 'Error de conexión');
+    }
+  }
+};
+
+  const handleDemoteAdmin = async (
+  memberId: string,
+  memberName: string
+) => {
+  const confirmed =
+    typeof window === 'undefined' ||
+    window.confirm(
+      `¿Estás seguro que deseas remover los privilegios de administrador de ${memberName}?`
+    );
+
+  if (!confirmed) return;
+
+  try {
+    const token = await storage.secureGet('session_token', null);
+    if (!token) return;
+
+    const response = await fetch(
+      `${BACKEND_URL}/api/members/${memberId}/demote`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
         },
-      ]
+      }
     );
-  };
+
+    if (response.ok) {
+      const message = 'Privilegios de administrador removidos';
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Éxito', message);
+      }
+
+      await fetchMembers();
+    } else {
+      const error = await response.json();
+      const message =
+        error.detail || 'Error al remover privilegios';
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Error', message);
+      }
+    }
+  } catch (error) {
+    console.error('Demote error:', error);
+
+    if (typeof window !== 'undefined') {
+      window.alert('Error de conexión');
+    } else {
+      Alert.alert('Error', 'Error de conexión');
+    }
+  }
+};
+
+  const handleExpelMember = async (
+  memberId: string,
+  memberName: string
+) => {
+  const confirmed =
+    typeof window === 'undefined' ||
+    window.confirm(
+      `¿Estás seguro que deseas expulsar a ${memberName} del círculo?`
+    );
+
+  if (!confirmed) return;
+
+  try {
+    const token = await storage.secureGet('session_token', null);
+    if (!token) return;
+
+    const response = await fetch(
+      `${BACKEND_URL}/api/members/${memberId}/expel`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    if (response.ok) {
+      const message = 'Miembro expulsado del círculo';
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Éxito', message);
+      }
+
+      await fetchMembers();
+    } else {
+      const error = await response.json();
+      const message =
+        error.detail || 'Error al expulsar miembro';
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Error', message);
+      }
+    }
+  } catch (error) {
+    console.error('Expel error:', error);
+
+    if (typeof window !== 'undefined') {
+      window.alert('Error de conexión');
+    } else {
+      Alert.alert('Error', 'Error de conexión');
+    }
+  }
+};
 
   const activeMembers = members.filter((m) => m.is_active);
   const inactiveMembers = members.filter((m) => !m.is_active);
@@ -186,7 +244,13 @@ export default function Members() {
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+        <TouchableOpacity onPress={() => {
+  if (router.canGoBack()) {
+    router.back();
+  } else {
+    router.replace('/dashboard');
+  }
+}} style={styles.backButton}>
           <Ionicons name="arrow-back" size={24} color="#00D9FF" />
         </TouchableOpacity>
         <Text style={styles.title}>Miembros</Text>
