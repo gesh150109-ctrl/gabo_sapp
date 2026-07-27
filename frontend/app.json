@@ -1,19 +1,19 @@
 {
   "expo": {
-    "name": "frontend",
-    "slug": "frontend",
+    "name": "ByteCode",
+    "slug": "bytecode",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "frontend",
+    "scheme": "bytecode",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.groupvoteplatform.rke9qu",
+      "bundleIdentifier": "com.bytecode.circulodeestudios",
       "infoPlist": {
-        "NSPhotoLibraryUsageDescription": "Select documents to upload",
-        "NSCameraUsageDescription": "Take photos for uploads"
+        "NSPhotoLibraryUsageDescription": "Selecciona documentos para subir",
+        "NSCameraUsageDescription": "Toma fotografías para subir"
       }
     },
     "android": {
@@ -22,7 +22,7 @@
         "backgroundColor": "#000000"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.emergent.groupvoteplatform.rke9qu",
+      "package": "com.bytecode.circulodeestudios",
       "permissions": [
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.READ_EXTERNAL_STORAGE"
@@ -54,6 +54,12 @@
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "19d4b2ba-77ec-4431-a184-1c3c57162a27"
+      }
     }
   }
 }
