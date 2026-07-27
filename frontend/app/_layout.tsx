@@ -4,27 +4,21 @@ import { useEffect } from "react";
 import { LogBox, Platform } from "react-native";
 import * as Notifications from "expo-notifications";
 import * as Linking from "expo-linking";
-
 import { useIconFonts } from "@/src/hooks/use-icon-fonts";
-import { AuthProvider } from "@/src/contexts/AuthContext";
+import { AuthProvider, useAuth } from "@/src/contexts/AuthContext";
 
-// Disable logbox errors etc so that users can see the app
-// and agent works as expected.
-LogBox.ignoreAllLogs(true)
+LogBox.ignoreAllLogs(true);
 
-// Keep the native splash visible from cold start until icon fonts register.
-// Required because @expo/vector-icons' componentDidMount fallback fires
-// Font.loadAsync against a broken vendor path if any <Icon> mounts before
-// the family is registered — which throws on Android Expo Go.
 SplashScreen.preventAutoHideAsync();
 
 // Configure notification handler (module scope, outside component)
 if (Platform.OS !== "web") {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
-      shouldShowAlert: true,
       shouldPlaySound: true,
       shouldSetBadge: false,
+      shouldShowBanner: true,
+      shouldShowList: true,
     }),
   });
 }
@@ -40,9 +34,18 @@ if (Platform.OS === "android") {
 
 function RootLayoutContent() {
   const router = useRouter();
+  const { user, loading } = useAuth();
+    useEffect(() => {
+    if (loading) return;
+
+    if (!user) {
+      router.replace('/');
+    }
+  }, [user, loading, router]);
 
   useEffect(() => {
     if (Platform.OS === "web") return;
+
 
     // Warm tap - user taps notification while app is open
     const tapSub = Notifications.addNotificationResponseReceivedListener(

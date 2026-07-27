@@ -27,45 +27,75 @@ export default function Apply() {
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async () => {
-    // Validate
-    if (!formData.full_name || !formData.email || !formData.university_code || !formData.phone_number) {
-      Alert.alert('Error', 'Por favor completa todos los campos');
-      return;
+  if (
+    !formData.full_name ||
+    !formData.email ||
+    !formData.university_code ||
+    !formData.phone_number
+  ) {
+    const message = 'Por favor completa todos los campos';
+
+    if (Platform.OS === 'web') {
+      window.alert(message);
+    } else {
+      Alert.alert('Error', message);
     }
 
-    setLoading(true);
+    return;
+  }
 
-    try {
-      const response = await fetch(`${BACKEND_URL}/api/requests`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(formData),
-      });
+  setLoading(true);
 
-      if (response.ok) {
-        Alert.alert(
-          '¡Solicitud Enviada!',
-          'Tu solicitud ha sido enviada correctamente. Los miembros votarán y los administradores revisarán tu solicitud. Recibirás una notificación cuando sea aprobada o rechazada.',
-          [
-            {
-              text: 'Entendido',
-              onPress: () => router.back(),
-            },
-          ]
-        );
+  try {
+    const response = await fetch(`${BACKEND_URL}/api/requests`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(formData),
+    });
+
+    if (response.ok) {
+      const message =
+        'Tu solicitud ha sido enviada correctamente. Los miembros votarán y los administradores revisarán tu solicitud.';
+
+      if (Platform.OS === 'web') {
+        window.alert(message);
+        router.back();
       } else {
-        const error = await response.json();
-        Alert.alert('Error', error.detail || 'Error al enviar la solicitud');
+        Alert.alert('¡Solicitud enviada!', message, [
+          {
+            text: 'Entendido',
+            onPress: () => router.back(),
+          },
+        ]);
       }
-    } catch (error) {
-      console.error('Apply error:', error);
-      Alert.alert('Error', 'Error de conexión. Intenta nuevamente.');
-    } finally {
-      setLoading(false);
+    } else {
+      const error = await response.json();
+      const message =
+        error.detail || 'Error al enviar la solicitud';
+
+      if (Platform.OS === 'web') {
+        window.alert(message);
+      } else {
+        Alert.alert('Error', message);
+      }
     }
-  };
+  } catch (error) {
+    console.error('Apply error:', error);
+
+    const message =
+      'Error de conexión. Intenta nuevamente.';
+
+    if (Platform.OS === 'web') {
+      window.alert(message);
+    } else {
+      Alert.alert('Error', message);
+    }
+  } finally {
+    setLoading(false);
+  }
+};
 
   return (
     <SafeAreaView style={styles.container}>
@@ -75,7 +105,13 @@ export default function Apply() {
       >
         <ScrollView contentContainerStyle={styles.scrollContent}>
           <View style={styles.header}>
-            <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+            <TouchableOpacity onPress={() => {
+  if (router.canGoBack()) {
+    router.back();
+  } else {
+    router.replace('/');
+  }
+}} style={styles.backButton}>
               <Ionicons name="arrow-back" size={24} color="#00D9FF" />
             </TouchableOpacity>
             <Text style={styles.title}>Solicitar Ingreso</Text>

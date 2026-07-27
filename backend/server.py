@@ -2,6 +2,7 @@ from fastapi import FastAPI, APIRouter, HTTPException, Depends, Header, UploadFi
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from supabase import create_client, Client
 import os
 import logging
 from pathlib import Path
@@ -14,11 +15,23 @@ import base64
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
+# Supabase connection
+supabase_url = os.environ["SUPABASE_URL"]
+supabase_service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ.get('DB_NAME', 'study_circle_db')]
+supabase: Client = create_client(
+    supabase_url,
+    supabase_service_key
+)
+# MongoDB connection - temporal durante la migración
+mongo_url = os.getenv("MONGO_URL")
+
+if mongo_url:
+    client = AsyncIOMotorClient(mongo_url)
+    db = client[os.environ.get("DB_NAME", "study_circle_db")]
+else:
+    client = None
+    db = None
 
 # Push notification setup
 PUSH_BASE_URL = "https://integrations.emergentagent.com"
@@ -91,6 +104,7 @@ class Session(BaseModel):
     date: str
     time: str
     presenters: List[str] = []
+    status: str = "scheduled"
     created_by: str
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -196,48 +210,84 @@ class RegisterPushBody(BaseModel):
     platform: str
     device_token: str
 
+class SessionUpdate(BaseModel):
+    title: str
+    description: str = ""
+    location: str
+    date: str
+    time: str
+    presenters: list[str] = []
+
 # ===== AUTH HELPER =====
 
 async def get_current_user(authorization: Optional[str] = Header(None)):
     if not authorization:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    
-    try:
-        token = authorization.replace("Bearer ", "")
-    except Exception:
-        raise HTTPException(status_code=401, detail="Invalid token format")
-    
-    # Look up session
-    session = await db.user_sessions.find_one(
-        {"session_token": token},
-        {"_id": 0}
-    )
-    
-    if not session:
-        raise HTTPException(status_code=401, detail="Session not found")
-    
-    # Check expiration
-    expires_at = session.get("expires_at")
-    if isinstance(expires_at, datetime):
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at < datetime.now(timezone.utc):
-            raise HTTPException(status_code=401, detail="Session expired")
-    
-    # Get user
-    user = await db.users.find_one(
-        {"user_id": session["user_id"]},
-        {"_id": 0}
-    )
-    
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
-    
-    if not user.get("is_active", True):
-        raise HTTPException(status_code=403, detail="User is not active")
-    
-    return user
+        raise HTTPException(
+            status_code=401,
+            detail="Not authenticated"
+        )
 
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid token format"
+        )
+
+    token = authorization.replace("Bearer ", "", 1).strip()
+
+    try:
+        # Validar el token directamente con Supabase Auth
+        auth_response = supabase.auth.get_user(token)
+        auth_user = auth_response.user
+    except Exception as error:
+        logger.warning(f"Invalid Supabase auth token: {error}")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session"
+        )
+
+    if not auth_user or not auth_user.email:
+        raise HTTPException(
+            status_code=401,
+            detail="Authenticated user has no email"
+        )
+
+    # Buscar al usuario aprobado en la tabla de la aplicación
+    user_result = (
+        supabase.table("users")
+        .select("*")
+        .eq("email", auth_user.email)
+        .limit(1)
+        .execute()
+    )
+
+    if not user_result.data:
+        raise HTTPException(
+            status_code=403,
+            detail="User not approved. Please apply first."
+        )
+
+    user = user_result.data[0]
+
+    if not user.get("is_active", True):
+        raise HTTPException(
+            status_code=403,
+            detail="User is not active"
+        )
+
+    # Guardar el identificador de Supabase Auth, si todavía no existe
+    if not user.get("google_id"):
+        update_result = (
+            supabase.table("users")
+            .update({"google_id": auth_user.id})
+            .eq("email", auth_user.email)
+            .execute()
+        )
+
+        if update_result.data:
+            user = update_result.data[0]
+
+    return user
 async def require_admin(current_user: dict = Depends(get_current_user)):
     if current_user["role"] not in ["admin", "super_admin"]:
         raise HTTPException(status_code=403, detail="Admin access required")
@@ -291,142 +341,164 @@ async def register_push(body: RegisterPushBody):
         logger.error(f"Push registration failed: {e}")
         raise HTTPException(500, "Failed to register push token")
 
-# ===== GOOGLE AUTH ENDPOINTS =====
-
-@api_router.post("/auth/session")
-async def auth_create_session(session_id: str = Form(...)):
-    # Get session data from Emergent
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(
-            "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
-            headers={"X-Session-ID": session_id}
-        )
-        
-        if resp.status_code != 200:
-            raise HTTPException(status_code=400, detail="Invalid session ID")
-        
-        data = resp.json()
-    
-    email = data["email"]
-    google_id = data["id"]
-    name = data.get("name", email)
-    
-    # Check if user exists
-    user = await db.users.find_one({"email": email}, {"_id": 0})
-    
-    if not user:
-        raise HTTPException(status_code=403, detail="User not approved. Please apply first.")
-    
-    # Update google_id if not set
-    if not user.get("google_id"):
-        await db.users.update_one(
-            {"email": email},
-            {"$set": {"google_id": google_id}}
-        )
-        user["google_id"] = google_id
-    
-    # Create session
-    session_token = data["session_token"]
-    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
-    
-    user_session = UserSession(
-        session_token=session_token,
-        user_id=user["user_id"],
-        expires_at=expires_at
-    )
-    
-    await db.user_sessions.insert_one(user_session.model_dump())
-    
-    return {
-        "session_token": session_token,
-        "user": user
-    }
+# ===== AUTH ENDPOINTS =====
 
 @api_router.get("/auth/me")
 async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user
 
+
 @api_router.post("/auth/logout")
-async def logout(authorization: Optional[str] = Header(None)):
-    if authorization:
-        token = authorization.replace("Bearer ", "")
-        await db.user_sessions.delete_one({"session_token": token})
+async def logout():
     return {"status": "logged out"}
 
-# ===== REQUEST ENDPOINTS =====
+## ===== REQUEST ENDPOINTS =====
 
 @api_router.post("/requests", status_code=201)
 async def create_request(req: RequestCreate):
-    # Check if already exists
-    existing = await db.requests.find_one({
-        "$or": [
-            {"email": req.email},
-            {"university_code": req.university_code}
-        ]
-    })
-    
-    if existing:
-        raise HTTPException(status_code=400, detail="Request already exists with this email or university code")
-    
-    # Check if user already exists
-    existing_user = await db.users.find_one({
-        "$or": [
-            {"email": req.email},
-            {"university_code": req.university_code}
-        ]
-    })
-    
-    if existing_user:
-        raise HTTPException(status_code=400, detail="User already exists")
-    
+    # Comprobar si ya existe una solicitud con el mismo correo
+    email_result = (
+        supabase.table("requests")
+        .select("request_id")
+        .eq("email", str(req.email))
+        .limit(1)
+        .execute()
+    )
+
+    # Comprobar si ya existe una solicitud con el mismo código
+    code_result = (
+        supabase.table("requests")
+        .select("request_id")
+        .eq("university_code", req.university_code)
+        .limit(1)
+        .execute()
+    )
+
+    if email_result.data or code_result.data:
+        raise HTTPException(
+            status_code=400,
+            detail="Request already exists with this email or university code"
+        )
+
+    # Comprobar si la persona ya es usuaria
+    user_email_result = (
+        supabase.table("users")
+        .select("user_id")
+        .eq("email", str(req.email))
+        .limit(1)
+        .execute()
+    )
+
+    user_code_result = (
+        supabase.table("users")
+        .select("user_id")
+        .eq("university_code", req.university_code)
+        .limit(1)
+        .execute()
+    )
+
+    if user_email_result.data or user_code_result.data:
+        raise HTTPException(
+            status_code=400,
+            detail="User already exists"
+        )
+
     request_obj = Request(**req.model_dump())
-    await db.requests.insert_one(request_obj.model_dump())
-    
+
+    supabase.table("requests").insert(
+        request_obj.model_dump(mode="json")
+    ).execute()
+
     return request_obj
+
 
 @api_router.get("/requests")
 async def get_requests(current_user: dict = Depends(require_admin)):
-    requests = await db.requests.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    
-    # Get vote counts for each request
+    result = (
+        supabase.table("requests")
+        .select("*")
+        .order("created_at", desc=True)
+        .limit(1000)
+        .execute()
+    )
+
+    requests = result.data or []
+
+    # Obtener los votos de cada solicitud pendiente
     for req in requests:
         if req["status"] == "pending":
-            votes = await db.votes.find({"request_id": req["request_id"]}, {"_id": 0}).to_list(1000)
+            votes_result = (
+                supabase.table("votes")
+                .select("*")
+                .eq("request_id", req["request_id"])
+                .limit(1000)
+                .execute()
+            )
+
+            votes = votes_result.data or []
+
             req["vote_counts"] = {
                 "yes": len([v for v in votes if v["vote"] == "yes"]),
                 "no": len([v for v in votes if v["vote"] == "no"]),
-                "abstention": len([v for v in votes if v["vote"] == "abstention"])
+                "abstention": len([
+                    v for v in votes
+                    if v["vote"] == "abstention"
+                ])
             }
+
             req["total_votes"] = len(votes)
-    
+
     return requests
 
+
 @api_router.post("/requests/{request_id}/decide")
-async def decide_request(request_id: str, decision: RequestDecision, current_user: dict = Depends(require_admin)):
-    # Get request
-    request = await db.requests.find_one({"request_id": request_id}, {"_id": 0})
-    if not request:
-        raise HTTPException(status_code=404, detail="Request not found")
-    
+async def decide_request(
+    request_id: str,
+    decision: RequestDecision,
+    current_user: dict = Depends(require_admin)
+):
+    request_result = (
+        supabase.table("requests")
+        .select("*")
+        .eq("request_id", request_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not request_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Request not found"
+        )
+
+    request = request_result.data[0]
+
     if request["status"] != "pending":
-        raise HTTPException(status_code=400, detail="Request already decided")
-    
-    # Update request
+        raise HTTPException(
+            status_code=400,
+            detail="Request already decided"
+        )
+
+    if decision.decision not in ["approved", "rejected"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid decision"
+        )
+
     update_data = {
         "status": decision.decision,
         "decided_by": current_user["user_id"],
-        "decided_at": datetime.now(timezone.utc)
+        "decided_at": datetime.now(timezone.utc).isoformat(),
+        "rejection_reason": decision.rejection_reason
     }
-    
-    if decision.rejection_reason:
-        update_data["rejection_reason"] = decision.rejection_reason
-    
-    await db.requests.update_one(
-        {"request_id": request_id},
-        {"$set": update_data}
-    )
-    
-    # If approved, create user
+
+    supabase.table("requests").update(
+        update_data
+    ).eq(
+        "request_id", request_id
+    ).execute()
+
+    # Si se aprueba, crear al usuario
     if decision.decision == "approved":
         user = User(
             email=request["email"],
@@ -435,282 +507,687 @@ async def decide_request(request_id: str, decision: RequestDecision, current_use
             phone_number=request["phone_number"],
             role="member"
         )
-        await db.users.insert_one(user.model_dump())
-        
-        # Send push notification
+
+        supabase.table("users").insert(
+            user.model_dump(mode="json")
+        ).execute()
+
         try:
             await send_push(
                 recipients=[user.user_id],
                 data={
                     "title": "¡Solicitud Aprobada! 🎉",
-                    "message": f"Tu solicitud ha sido aprobada. Ya puedes iniciar sesión en ByteCode.",
+                    "message": (
+                        "Tu solicitud ha sido aprobada. "
+                        "Ya puedes iniciar sesión en ByteCode."
+                    )
                 }
             )
         except Exception as e:
-            logger.warning(f"Failed to send approval notification: {e}")
+            logger.warning(
+                f"Failed to send approval notification: {e}"
+            )
     else:
-        # Rejection notification will be delivered next time user logs in
-        # (no push token available yet since they haven't been approved)
-        logger.info(f"Request {request_id} rejected. Reason: {decision.rejection_reason}")
-    
+        logger.info(
+            f"Request {request_id} rejected. "
+            f"Reason: {decision.rejection_reason}"
+        )
+
     return {"status": "success"}
+
 
 # ===== VOTE ENDPOINTS =====
 
 @api_router.post("/votes")
-async def create_vote(vote: VoteCreate, current_user: dict = Depends(get_current_user)):
-    # Check if request exists
-    request = await db.requests.find_one({"request_id": vote.request_id}, {"_id": 0})
-    if not request:
-        raise HTTPException(status_code=404, detail="Request not found")
-    
+async def create_vote(
+    vote: VoteCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    request_result = (
+        supabase.table("requests")
+        .select("*")
+        .eq("request_id", vote.request_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not request_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Request not found"
+        )
+
+    request = request_result.data[0]
+
     if request["status"] != "pending":
-        raise HTTPException(status_code=400, detail="Request is not pending")
-    
-    # Check if already voted
-    existing = await db.votes.find_one({
-        "request_id": vote.request_id,
-        "user_id": current_user["user_id"]
-    })
-    
-    if existing:
-        # Update vote
-        await db.votes.update_one(
-            {"request_id": vote.request_id, "user_id": current_user["user_id"]},
-            {"$set": {"vote": vote.vote}}
+        raise HTTPException(
+            status_code=400,
+            detail="Request is not pending"
         )
+
+    if vote.vote not in ["yes", "no", "abstention"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid vote"
+        )
+
+    existing_result = (
+        supabase.table("votes")
+        .select("*")
+        .eq("request_id", vote.request_id)
+        .eq("user_id", current_user["user_id"])
+        .limit(1)
+        .execute()
+    )
+
+    if existing_result.data:
+        supabase.table("votes").update({
+            "vote": vote.vote
+        }).eq(
+            "request_id", vote.request_id
+        ).eq(
+            "user_id", current_user["user_id"]
+        ).execute()
+
         return {"status": "updated"}
-    else:
-        # Create new vote
-        vote_obj = Vote(
-            request_id=vote.request_id,
-            user_id=current_user["user_id"],
-            vote=vote.vote
-        )
-        await db.votes.insert_one(vote_obj.model_dump())
-        return {"status": "created"}
+
+    vote_obj = Vote(
+        request_id=vote.request_id,
+        user_id=current_user["user_id"],
+        vote=vote.vote
+    )
+
+    supabase.table("votes").insert(
+        vote_obj.model_dump(mode="json")
+    ).execute()
+
+    return {"status": "created"}
+
 
 @api_router.get("/votes/request/{request_id}")
-async def get_request_votes(request_id: str, current_user: dict = Depends(get_current_user)):
-    votes = await db.votes.find({"request_id": request_id}, {"_id": 0}).to_list(1000)
-    
-    # Get voter details
-    for vote in votes:
-        user = await db.users.find_one({"user_id": vote["user_id"]}, {"_id": 0, "full_name": 1})
-        if user:
-            vote["voter_name"] = user["full_name"]
-    
-    return votes
+async def get_request_votes(
+    request_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    votes_result = (
+        supabase.table("votes")
+        .select("*")
+        .eq("request_id", request_id)
+        .limit(1000)
+        .execute()
+    )
 
+    votes = votes_result.data or []
+
+    for vote_item in votes:
+        user_result = (
+            supabase.table("users")
+            .select("full_name")
+            .eq("user_id", vote_item["user_id"])
+            .limit(1)
+            .execute()
+        )
+
+        if user_result.data:
+            vote_item["voter_name"] = (
+                user_result.data[0]["full_name"]
+            )
+
+    return votes
 # ===== SESSION ENDPOINTS =====
 
 @api_router.post("/sessions", status_code=201)
-async def create_study_session(session: SessionCreate, current_user: dict = Depends(require_admin)):
-    # Get all active members
-    members = await db.users.find(
-        {"role": "member", "is_active": True},
-        {"_id": 0, "user_id": 1}
-    ).to_list(1000)
-    
-    member_ids = [m["user_id"] for m in members]
-    
-    # Get presenter history
-    history = await db.presenter_history.find({}, {"_id": 0}).to_list(10000)
-    
-    # Count presentations per member
+async def create_study_session(
+    session: SessionCreate,
+    current_user: dict = Depends(require_admin)
+):
+    # Obtener miembros activos
+    members_result = (
+        supabase.table("users")
+        .select("user_id")
+        .eq("role", "member")
+        .eq("is_active", True)
+        .limit(1000)
+        .execute()
+    )
+
+    members = members_result.data or []
+    member_ids = [member["user_id"] for member in members]
+
+    # Obtener historial de expositores
+    history_result = (
+        supabase.table("presenter_history")
+        .select("user_id")
+        .limit(10000)
+        .execute()
+    )
+
+    history = history_result.data or []
+
     presentation_counts = {}
-    for h in history:
-        user_id = h["user_id"]
-        presentation_counts[user_id] = presentation_counts.get(user_id, 0) + 1
-    
-    # Sort members by presentation count (ascending)
-    sorted_members = sorted(member_ids, key=lambda x: presentation_counts.get(x, 0))
-    
-    # Select 2-3 presenters
+
+    for history_item in history:
+        user_id = history_item["user_id"]
+        presentation_counts[user_id] = (
+            presentation_counts.get(user_id, 0) + 1
+        )
+
+    # Ordenar desde quienes menos expusieron
+    sorted_members = sorted(
+        member_ids,
+        key=lambda user_id: presentation_counts.get(user_id, 0)
+    )
+
+    # Mantener la selección original de hasta 3 expositores
     num_presenters = min(3, len(sorted_members))
+
     if num_presenters < 2 and len(sorted_members) >= 2:
         num_presenters = 2
-    
+
     selected_presenters = sorted_members[:num_presenters]
-    
-    # Create session
+
     session_obj = Session(
         **session.model_dump(),
         presenters=selected_presenters,
         created_by=current_user["user_id"]
     )
-    
-    await db.sessions.insert_one(session_obj.model_dump())
-    
-    # Add to presenter history
+
+    supabase.table("sessions").insert(
+        session_obj.model_dump(mode="json")
+    ).execute()
+
+    # Guardar el historial de los expositores seleccionados
     for presenter_id in selected_presenters:
         history_obj = PresenterHistory(
             user_id=presenter_id,
             session_id=session_obj.session_id
         )
-        await db.presenter_history.insert_one(history_obj.model_dump())
-    
-    # Send notifications to presenters
+
+        supabase.table("presenter_history").insert(
+            history_obj.model_dump(mode="json")
+        ).execute()
+
     try:
         await send_push(
             recipients=selected_presenters,
             data={
                 "title": "Nueva Sesión Programada",
-                "message": f"Has sido asignado como expositor para: {session.title}",
-                "action_url": f"/session/{session_obj.session_id}"
+                "message": (
+                    f"Has sido asignado como expositor para: "
+                    f"{session.title}"
+                ),
+                "action_url": (
+                    f"/session/{session_obj.session_id}"
+                )
             }
         )
-    except Exception as e:
-        logger.warning(f"Failed to send session notification: {e}")
-    
+    except Exception as error:
+        logger.warning(
+            f"Failed to send session notification: {error}"
+        )
+
     return session_obj
 
+
 @api_router.get("/sessions")
-async def get_sessions(current_user: dict = Depends(get_current_user)):
-    sessions = await db.sessions.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    
-    # Get presenter names
-    for session in sessions:
-        presenter_names = []
-        for presenter_id in session.get("presenters", []):
-            user = await db.users.find_one({"user_id": presenter_id}, {"_id": 0, "full_name": 1})
-            if user:
-                presenter_names.append(user["full_name"])
-        session["presenter_names"] = presenter_names
-    
+async def get_sessions(
+    current_user: dict = Depends(get_current_user)
+):
+    sessions_result = (
+        supabase.table("sessions")
+        .select("*")
+        .order("created_at", desc=True)
+        .limit(1000)
+        .execute()
+    )
+
+    sessions = sessions_result.data or []
+
+    # Leer todos los usuarios una sola vez
+    users_result = (
+        supabase.table("users")
+        .select("user_id, full_name")
+        .limit(1000)
+        .execute()
+    )
+
+    user_names = {
+        user["user_id"]: user["full_name"]
+        for user in (users_result.data or [])
+    }
+
+    for session_item in sessions:
+        session_item["presenter_names"] = [
+            user_names[presenter_id]
+            for presenter_id in session_item.get("presenters", [])
+            if presenter_id in user_names
+        ]
+
     return sessions
 
-@api_router.get("/sessions/{session_id}")
-async def get_session(session_id: str, current_user: dict = Depends(get_current_user)):
-    session = await db.sessions.find_one({"session_id": session_id}, {"_id": 0})
+@api_router.put("/sessions/{session_id}")
+async def update_session(
+    session_id: str,
+    session_data: SessionUpdate,
+    current_user: dict = Depends(get_current_user),
+):
+    require_admin(current_user)
+
+    response = (
+        supabase.table("sessions")
+        .select("*")
+        .eq("session_id", session_id)
+        .single()
+        .execute()
+    )
+
+    session = response.data
+
     if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    
-    # Get presenter names
-    presenter_names = []
-    for presenter_id in session.get("presenters", []):
-        user = await db.users.find_one({"user_id": presenter_id}, {"_id": 0, "full_name": 1})
-        if user:
-            presenter_names.append(user["full_name"])
-    session["presenter_names"] = presenter_names
-    
-    # Get materials
-    materials = await db.materials.find({"session_id": session_id}, {"_id": 0}).to_list(1000)
-    session["materials"] = materials
-    
-    return session
+        raise HTTPException(
+            status_code=404,
+            detail="Sesión no encontrada"
+        )
+
+    updated_data = {
+        "title": session_data.title,
+        "description": session_data.description,
+        "location": session_data.location,
+        "date": session_data.date,
+        "time": session_data.time,
+        "presenters": session_data.presenters,
+    }
+
+    result = (
+        supabase.table("sessions")
+        .update(updated_data)
+        .eq("session_id", session_id)
+        .execute()
+    )
+
+    return result.data[0] if result.data else updated_data
+
+@api_router.delete("/sessions/{session_id}")
+async def delete_session(
+    session_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    require_admin(current_user)
+
+    response = (
+        supabase.table("sessions")
+        .select("*")
+        .eq("session_id", session_id)
+        .single()
+        .execute()
+    )
+
+    session = response.data
+
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="Sesión no encontrada"
+        )
+
+    (
+        supabase.table("sessions")
+        .delete()
+        .eq("session_id", session_id)
+        .execute()
+    )
+
+    return {
+        "status": "deleted",
+        "session_id": session_id
+    }
+
+@api_router.get("/sessions/{session_id}")
+async def get_session(
+    session_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    session_result = (
+        supabase.table("sessions")
+        .select("*")
+        .eq("session_id", session_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not session_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
+    session_item = session_result.data[0]
+
+    presenter_ids = session_item.get("presenters", [])
+
+    if presenter_ids:
+        users_result = (
+            supabase.table("users")
+            .select("user_id, full_name")
+            .in_("user_id", presenter_ids)
+            .execute()
+        )
+
+        user_names = {
+            user["user_id"]: user["full_name"]
+            for user in (users_result.data or [])
+        }
+
+        session_item["presenter_names"] = [
+            user_names[presenter_id]
+            for presenter_id in presenter_ids
+            if presenter_id in user_names
+        ]
+    else:
+        session_item["presenter_names"] = []
+
+    materials_result = (
+        supabase.table("materials")
+        .select("*")
+        .eq("session_id", session_id)
+        .limit(1000)
+        .execute()
+    )
+
+    session_item["materials"] = materials_result.data or []
+
+    return session_item
+
+@api_router.post("/sessions/{session_id}/cancel")
+async def cancel_session(
+    session_id: str,
+    current_user: dict = Depends(require_admin)
+):
+    session_result = (
+        supabase.table("sessions")
+        .select("session_id, status")
+        .eq("session_id", session_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not session_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
+    session = session_result.data[0]
+
+    if session.get("status") == "cancelled":
+        raise HTTPException(
+            status_code=400,
+            detail="La sesión ya está cancelada"
+        )
+
+    supabase.table("sessions").update(
+        {
+            "status": "cancelled"
+        }
+    ).eq(
+        "session_id",
+        session_id
+    ).execute()
+
+    return {
+        "status": "cancelled",
+        "session_id": session_id
+    }
+@api_router.post("/sessions/{session_id}/complete")
+async def complete_session(
+    session_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    require_admin(current_user)
+
+    response = (
+        supabase.table("sessions")
+        .select("*")
+        .eq("session_id", session_id)
+        .single()
+        .execute()
+    )
+
+    session = response.data
+
+    if not session:
+        raise HTTPException(
+            status_code=404,
+            detail="Sesión no encontrada"
+        )
+
+    if session.get("status") == "cancelled":
+        raise HTTPException(
+            status_code=400,
+            detail="No se puede completar una sesión cancelada"
+        )
+
+    if session.get("status") == "completed":
+        raise HTTPException(
+            status_code=400,
+            detail="La sesión ya está completada"
+        )
+
+    (
+        supabase.table("sessions")
+        .update({"status": "completed"})
+        .eq("session_id", session_id)
+        .execute()
+    )
+
+    return {
+        "status": "completed",
+        "session_id": session_id
+    }
 
 # ===== ATTENDANCE ENDPOINTS =====
 
 @api_router.post("/attendance")
-async def record_attendance(attendance: AttendanceCreate, current_user: dict = Depends(require_admin)):
-    # Get session
-    session = await db.sessions.find_one({"session_id": attendance.session_id}, {"_id": 0})
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    
-    # Get all members
-    all_members = await db.users.find(
-        {"role": "member", "is_active": True},
-        {"_id": 0, "user_id": 1}
-    ).to_list(1000)
-    
-    member_ids = [m["user_id"] for m in all_members]
-    
-    # Record attendance
+async def record_attendance(
+    attendance: AttendanceCreate,
+    current_user: dict = Depends(require_admin)
+):
+    session_result = (
+        supabase.table("sessions")
+        .select("session_id")
+        .eq("session_id", attendance.session_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not session_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+    existing_attendance = (
+        supabase.table("attendance")
+        .select("attendance_id")
+        .eq("session_id", attendance.session_id)
+        .limit(1)
+        .execute()
+    )
+
+    if existing_attendance.data:
+        raise HTTPException(
+            status_code=409,
+            detail="La asistencia de esta sesión ya fue registrada"
+        )
+
+
+
+
+    members_result = (
+        supabase.table("users")
+        .select("user_id, absences_count")
+        .eq("role", "member")
+        .eq("is_active", True)
+        .limit(1000)
+        .execute()
+    )
+
+    members = members_result.data or []
+    print("MIEMBROS PARA ASISTENCIA:", members)
+    attendees_set = set(attendance.attendees)
     expelled_users = []
-    for member_id in member_ids:
-        present = member_id in attendance.attendees
-        
-        # Check if already recorded
-        existing = await db.attendance.find_one({
-            "session_id": attendance.session_id,
-            "user_id": member_id
-        })
-        
-        if existing:
+
+    for member in members:
+        member_id = member["user_id"]
+        present = member_id in attendees_set
+
+        existing_result = (
+            supabase.table("attendance")
+            .select("attendance_id")
+            .eq("session_id", attendance.session_id)
+            .eq("user_id", member_id)
+            .limit(1)
+            .execute()
+        )
+
+        # Conserva el comportamiento actual:
+        # no vuelve a registrar una asistencia existente.
+        if existing_result.data:
             continue
-        
-        # Create attendance record
-        att_obj = Attendance(
+
+        attendance_obj = Attendance(
             session_id=attendance.session_id,
             user_id=member_id,
             present=present
         )
-        await db.attendance.insert_one(att_obj.model_dump())
-        
-        # Update absence count
+
+        supabase.table("attendance").insert(
+            attendance_obj.model_dump(mode="json")
+        ).execute()
+
         if not present:
-            user = await db.users.find_one({"user_id": member_id}, {"_id": 0})
-            new_absence_count = user.get("absences_count", 0) + 1
-            
-            await db.users.update_one(
-                {"user_id": member_id},
-                {"$set": {"absences_count": new_absence_count}}
+            new_absence_count = (
+                member.get("absences_count", 0) + 1
             )
-            
-            # Check if should be expelled
+
+            user_update = {
+                "absences_count": new_absence_count
+            }
+
             if new_absence_count >= 3:
-                await db.users.update_one(
-                    {"user_id": member_id},
-                    {"$set": {"is_active": False}}
-                )
+                user_update["is_active"] = False
                 expelled_users.append(member_id)
-                
-                # Send expulsion notification
+
+            (
+                supabase.table("users")
+                .update(user_update)
+                .eq("user_id", member_id)
+                .execute()
+            )
+
+            if new_absence_count >= 3:
                 try:
                     await send_push(
                         recipients=[member_id],
                         data={
                             "title": "Expulsado del Círculo",
-                            "message": "Has sido expulsado por acumular 3 faltas.",
+                            "message": (
+                                "Has sido expulsado por acumular "
+                                "3 faltas."
+                            )
                         }
                     )
-                except Exception as e:
-                    logger.warning(f"Failed to send expulsion notification: {e}")
-    
+                except Exception as error:
+                    logger.warning(
+                        "Failed to send expulsion "
+                        f"notification: {error}"
+                    )
+
     return {
         "status": "success",
         "expelled_users": expelled_users
     }
 
+
 @api_router.get("/attendance/session/{session_id}")
-async def get_session_attendance(session_id: str, current_user: dict = Depends(get_current_user)):
-    attendance = await db.attendance.find({"session_id": session_id}, {"_id": 0}).to_list(1000)
-    
-    # Get user details
-    for att in attendance:
-        user = await db.users.find_one({"user_id": att["user_id"]}, {"_id": 0, "full_name": 1})
-        if user:
-            att["user_name"] = user["full_name"]
-    
-    return attendance
+async def get_session_attendance(
+    session_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    attendance_result = (
+        supabase.table("attendance")
+        .select("*")
+        .eq("session_id", session_id)
+        .limit(1000)
+        .execute()
+    )
+
+    attendance_records = attendance_result.data or []
+
+    user_ids = list({
+        record["user_id"]
+        for record in attendance_records
+    })
+
+    user_names = {}
+
+    if user_ids:
+        users_result = (
+            supabase.table("users")
+            .select("user_id, full_name")
+            .in_("user_id", user_ids)
+            .execute()
+        )
+
+        user_names = {
+            user["user_id"]: user["full_name"]
+            for user in (users_result.data or [])
+        }
+
+    for attendance_item in attendance_records:
+        user_id = attendance_item["user_id"]
+
+        if user_id in user_names:
+            attendance_item["user_name"] = user_names[user_id]
+
+    return attendance_records
 
 # ===== MATERIAL ENDPOINTS =====
 
 class MaterialUpload(BaseModel):
     session_id: str
     filename: str
-    file_data: str  # base64
+    file_data: str
     file_type: str
     file_size: int
+
 
 @api_router.post("/materials/upload-base64", status_code=201)
 async def upload_material_base64(
     body: MaterialUpload,
     current_user: dict = Depends(require_admin)
 ):
-    """Alternative upload endpoint using base64 JSON payload to bypass ingress upload limits."""
-    # Check session exists
-    session = await db.sessions.find_one({"session_id": body.session_id}, {"_id": 0})
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    
-    # Check size limit (25 MB)
+    # Comprobar que la sesión exista
+    session_result = (
+        supabase.table("sessions")
+        .select("session_id")
+        .eq("session_id", body.session_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not session_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
+    # Límite de 25 MB
     if body.file_size > 25 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File size exceeds 25 MB limit")
-    
-    # Create material
+        raise HTTPException(
+            status_code=400,
+            detail="File size exceeds 25 MB limit"
+        )
+
     material = Material(
         session_id=body.session_id,
         filename=body.filename,
@@ -719,10 +1196,16 @@ async def upload_material_base64(
         file_size=body.file_size,
         uploaded_by=current_user["user_id"]
     )
-    
-    await db.materials.insert_one(material.model_dump())
-    
-    return {"status": "success", "material_id": material.material_id}
+
+    supabase.table("materials").insert(
+        material.model_dump(mode="json")
+    ).execute()
+
+    return {
+        "status": "success",
+        "material_id": material.material_id
+    }
+
 
 @api_router.post("/materials", status_code=201)
 async def upload_material(
@@ -730,23 +1213,35 @@ async def upload_material(
     file: UploadFile = File(...),
     current_user: dict = Depends(require_admin)
 ):
-    # Check session exists
-    session = await db.sessions.find_one({"session_id": session_id}, {"_id": 0})
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    
-    # Read file
+    # Comprobar que la sesión exista
+    session_result = (
+        supabase.table("sessions")
+        .select("session_id")
+        .eq("session_id", session_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not session_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found"
+        )
+
     file_content = await file.read()
     file_size = len(file_content)
-    
-    # Check size limit (25 MB)
+
+    # Límite de 25 MB
     if file_size > 25 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File size exceeds 25 MB limit")
-    
-    # Encode to base64
-    file_base64 = base64.b64encode(file_content).decode('utf-8')
-    
-    # Create material
+        raise HTTPException(
+            status_code=400,
+            detail="File size exceeds 25 MB limit"
+        )
+
+    file_base64 = base64.b64encode(
+        file_content
+    ).decode("utf-8")
+
     material = Material(
         session_id=session_id,
         filename=file.filename,
@@ -755,204 +1250,475 @@ async def upload_material(
         file_size=file_size,
         uploaded_by=current_user["user_id"]
     )
-    
-    await db.materials.insert_one(material.model_dump())
-    
-    return {"status": "success", "material_id": material.material_id}
+
+    supabase.table("materials").insert(
+        material.model_dump(mode="json")
+    ).execute()
+
+    return {
+        "status": "success",
+        "material_id": material.material_id
+    }
+
 
 @api_router.get("/materials/session/{session_id}")
-async def get_session_materials(session_id: str, current_user: dict = Depends(get_current_user)):
-    materials = await db.materials.find(
-        {"session_id": session_id},
-        {"_id": 0, "file_data": 0}  # Exclude file data from list
-    ).to_list(1000)
-    
-    return materials
+async def get_session_materials(
+    session_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    # No devolver el Base64 en la lista para evitar respuestas enormes
+    materials_result = (
+        supabase.table("materials")
+        .select(
+            "material_id, session_id, filename, "
+            "file_type, file_size, uploaded_by, uploaded_at"
+        )
+        .eq("session_id", session_id)
+        .order("uploaded_at", desc=True)
+        .limit(1000)
+        .execute()
+    )
+
+    return materials_result.data or []
+
 
 @api_router.get("/materials/{material_id}")
-async def get_material(material_id: str, current_user: dict = Depends(get_current_user)):
-    material = await db.materials.find_one({"material_id": material_id}, {"_id": 0})
-    if not material:
-        raise HTTPException(status_code=404, detail="Material not found")
-    
-    return material
+async def get_material(
+    material_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    material_result = (
+        supabase.table("materials")
+        .select("*")
+        .eq("material_id", material_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not material_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Material not found"
+        )
+
+    return material_result.data[0]
+
 
 # ===== POLL ENDPOINTS =====
 
 @api_router.post("/polls", status_code=201)
-async def create_poll(poll: PollCreate, current_user: dict = Depends(require_admin)):
+async def create_poll(
+    poll: PollCreate,
+    current_user: dict = Depends(require_admin)
+):
     poll_obj = Poll(
         **poll.model_dump(),
         created_by=current_user["user_id"]
     )
-    
-    await db.polls.insert_one(poll_obj.model_dump())
-    
-    # Send notification to all members
+
+    supabase.table("polls").insert(
+        poll_obj.model_dump(mode="json")
+    ).execute()
+
+    # Notificar a los miembros activos
     try:
-        members = await db.users.find(
-            {"role": "member", "is_active": True},
-            {"_id": 0, "user_id": 1}
-        ).to_list(1000)
-        
-        member_ids = [m["user_id"] for m in members]
-        
+        members_result = (
+            supabase.table("users")
+            .select("user_id")
+            .eq("role", "member")
+            .eq("is_active", True)
+            .limit(1000)
+            .execute()
+        )
+
+        member_ids = [
+            member["user_id"]
+            for member in (members_result.data or [])
+        ]
+
         await send_push(
             recipients=member_ids,
             data={
                 "title": "Nueva Votación",
-                "message": f"{poll.title}",
-                "action_url": f"/polls"
+                "message": poll.title,
+                "action_url": "/polls"
             }
         )
-    except Exception as e:
-        logger.warning(f"Failed to send poll notification: {e}")
-    
+    except Exception as error:
+        logger.warning(
+            f"Failed to send poll notification: {error}"
+        )
+
     return poll_obj
 
+
 @api_router.get("/polls")
-async def get_polls(current_user: dict = Depends(get_current_user)):
-    polls = await db.polls.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    
-    # Get vote counts
-    for poll in polls:
-        votes = await db.poll_votes.find({"poll_id": poll["poll_id"]}, {"_id": 0}).to_list(1000)
-        
-        # Count votes per option
-        vote_counts = [0] * len(poll["options"])
-        for vote in votes:
-            if 0 <= vote["option_index"] < len(vote_counts):
-                vote_counts[vote["option_index"]] += 1
-        
-        poll["vote_counts"] = vote_counts
-        poll["total_votes"] = len(votes)
-        
-        # Check if current user voted
-        user_vote = await db.poll_votes.find_one({
-            "poll_id": poll["poll_id"],
-            "user_id": current_user["user_id"]
-        }, {"_id": 0})
-        
-        poll["user_voted"] = user_vote is not None
-        if user_vote:
-            poll["user_vote_option"] = user_vote["option_index"]
-    
+async def get_polls(
+    current_user: dict = Depends(get_current_user)
+):
+    polls_result = (
+        supabase.table("polls")
+        .select("*")
+        .order("created_at", desc=True)
+        .limit(1000)
+        .execute()
+    )
+
+    polls = polls_result.data or []
+
+    for poll_item in polls:
+        votes_result = (
+            supabase.table("poll_votes")
+            .select("*")
+            .eq("poll_id", poll_item["poll_id"])
+            .limit(1000)
+            .execute()
+        )
+
+        votes = votes_result.data or []
+
+        vote_counts = [0] * len(poll_item["options"])
+
+        for vote_item in votes:
+            option_index = vote_item["option_index"]
+
+            if 0 <= option_index < len(vote_counts):
+                vote_counts[option_index] += 1
+
+        poll_item["vote_counts"] = vote_counts
+        poll_item["total_votes"] = len(votes)
+
+        user_vote_result = (
+            supabase.table("poll_votes")
+            .select("option_index")
+            .eq("poll_id", poll_item["poll_id"])
+            .eq("user_id", current_user["user_id"])
+            .limit(1)
+            .execute()
+        )
+
+        poll_item["user_voted"] = bool(
+            user_vote_result.data
+        )
+
+        if user_vote_result.data:
+            poll_item["user_vote_option"] = (
+                user_vote_result.data[0]["option_index"]
+            )
+
     return polls
 
+@api_router.post("/polls/{poll_id}/close")
+async def close_poll(
+    poll_id: str,
+    current_user: dict = Depends(require_admin)
+):
+    poll_result = (
+        supabase.table("polls")
+        .select("*")
+        .eq("poll_id", poll_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not poll_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Votación no encontrada"
+        )
+
+    poll = poll_result.data[0]
+
+    if poll.get("ends_at"):
+        ends_at = poll["ends_at"]
+
+        if isinstance(ends_at, str):
+            ends_at_datetime = datetime.fromisoformat(
+                ends_at.replace("Z", "+00:00")
+            )
+        else:
+            ends_at_datetime = ends_at
+
+        if ends_at_datetime <= datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=400,
+                detail="La votación ya está cerrada"
+            )
+
+    closed_at = datetime.now(timezone.utc)
+
+    update_result = (
+        supabase.table("polls")
+        .update({
+            "ends_at": closed_at.isoformat()
+        })
+        .eq("poll_id", poll_id)
+        .execute()
+    )
+
+    if not update_result.data:
+        raise HTTPException(
+            status_code=500,
+            detail="No se pudo cerrar la votación"
+        )
+
+    return {
+        "status": "closed",
+        "poll_id": poll_id,
+        "ends_at": closed_at.isoformat()
+    }
 @api_router.post("/poll-votes")
-async def create_poll_vote(vote: PollVoteCreate, current_user: dict = Depends(get_current_user)):
-    # Check poll exists
-    poll = await db.polls.find_one({"poll_id": vote.poll_id}, {"_id": 0})
-    if not poll:
-        raise HTTPException(status_code=404, detail="Poll not found")
-    
-    # Check if already voted
-    existing = await db.poll_votes.find_one({
-        "poll_id": vote.poll_id,
-        "user_id": current_user["user_id"]
-    })
-    
-    if existing:
-        # Update vote
-        await db.poll_votes.update_one(
-            {"poll_id": vote.poll_id, "user_id": current_user["user_id"]},
-            {"$set": {"option_index": vote.option_index}}
+async def create_poll_vote(
+    vote: PollVoteCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    poll_result = (
+        supabase.table("polls")
+        .select("*")
+        .eq("poll_id", vote.poll_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not poll_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Poll not found"
         )
+
+    poll = poll_result.data[0]
+        # Impedir votos después del cierre
+    ends_at = poll.get("ends_at")
+
+    if ends_at:
+        if isinstance(ends_at, str):
+            ends_at_datetime = datetime.fromisoformat(
+                ends_at.replace("Z", "+00:00")
+            )
+        else:
+            ends_at_datetime = ends_at
+
+        if ends_at_datetime <= datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=400,
+                detail="La votación está cerrada"
+            )
+
+    if vote.option_index < 0 or vote.option_index >= len(
+        poll["options"]
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid poll option"
+        )
+
+    existing_result = (
+        supabase.table("poll_votes")
+        .select("poll_vote_id")
+        .eq("poll_id", vote.poll_id)
+        .eq("user_id", current_user["user_id"])
+        .limit(1)
+        .execute()
+    )
+
+    if existing_result.data:
+        (
+            supabase.table("poll_votes")
+            .update({
+                "option_index": vote.option_index
+            })
+            .eq("poll_id", vote.poll_id)
+            .eq("user_id", current_user["user_id"])
+            .execute()
+        )
+
         return {"status": "updated"}
-    else:
-        # Create new vote
-        vote_obj = PollVote(
-            poll_id=vote.poll_id,
-            user_id=current_user["user_id"],
-            option_index=vote.option_index
-        )
-        await db.poll_votes.insert_one(vote_obj.model_dump())
-        return {"status": "created"}
+
+    vote_obj = PollVote(
+        poll_id=vote.poll_id,
+        user_id=current_user["user_id"],
+        option_index=vote.option_index
+    )
+
+    supabase.table("poll_votes").insert(
+        vote_obj.model_dump(mode="json")
+    ).execute()
+
+    return {"status": "created"}
 
 # ===== MEMBER ENDPOINTS =====
 
 @api_router.get("/members")
-async def get_members(current_user: dict = Depends(get_current_user)):
-    members = await db.users.find(
-        {"role": {"$in": ["member", "admin"]}},
-        {"_id": 0}
-    ).to_list(1000)
-    
-    return members
+async def get_members(
+    current_user: dict = Depends(get_current_user)
+):
+    result = (
+        supabase.table("users")
+        .select("*")
+        .in_("role", ["member", "admin"])
+        .limit(1000)
+        .execute()
+    )
+
+    return result.data or []
+
 
 @api_router.post("/members/{user_id}/promote")
-async def promote_to_admin(user_id: str, current_user: dict = Depends(require_admin)):
-    # Get user
-    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    
-    if user["role"] == "admin":
-        raise HTTPException(status_code=400, detail="User is already an admin")
-    
-    # Promote to admin
-    await db.users.update_one(
-        {"user_id": user_id},
-        {"$set": {"role": "admin"}}
+async def promote_to_admin(
+    user_id: str,
+    current_user: dict = Depends(require_admin)
+):
+    user_result = (
+        supabase.table("users")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
     )
-    
+
+    if not user_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found"
+        )
+
+    user = user_result.data[0]
+
+    if user["role"] == "admin":
+        raise HTTPException(
+            status_code=400,
+            detail="User is already an admin"
+        )
+
+    if user["role"] == "super_admin":
+        raise HTTPException(
+            status_code=400,
+            detail="User is already super admin"
+        )
+
+    (
+        supabase.table("users")
+        .update({"role": "admin"})
+        .eq("user_id", user_id)
+        .execute()
+    )
+
     return {"status": "success"}
+
 
 @api_router.post("/members/{user_id}/demote")
-async def demote_from_admin(user_id: str, current_user: dict = Depends(require_super_admin)):
-    # Get user
-    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    
-    if user["role"] == "super_admin":
-        raise HTTPException(status_code=400, detail="Cannot demote super admin")
-    
-    # Demote to member
-    await db.users.update_one(
-        {"user_id": user_id},
-        {"$set": {"role": "member"}}
+async def demote_from_admin(
+    user_id: str,
+    current_user: dict = Depends(require_super_admin)
+):
+    user_result = (
+        supabase.table("users")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
     )
-    
+
+    if not user_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found"
+        )
+
+    user = user_result.data[0]
+
+    if user["role"] == "super_admin":
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot demote super admin"
+        )
+
+    if user["role"] != "admin":
+        raise HTTPException(
+            status_code=400,
+            detail="User is not an admin"
+        )
+
+    (
+        supabase.table("users")
+        .update({"role": "member"})
+        .eq("user_id", user_id)
+        .execute()
+    )
+
     return {"status": "success"}
 
+
 @api_router.post("/members/{user_id}/expel")
-async def expel_member(user_id: str, current_user: dict = Depends(require_admin)):
-    # Get user
-    user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    
-    if user["role"] in ["admin", "super_admin"]:
-        raise HTTPException(status_code=400, detail="Cannot expel admin")
-    
-    # Expel
-    await db.users.update_one(
-        {"user_id": user_id},
-        {"$set": {"is_active": False}}
+async def expel_member(
+    user_id: str,
+    current_user: dict = Depends(require_admin)
+):
+    user_result = (
+        supabase.table("users")
+        .select("*")
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
     )
-    
-    # Send notification
+
+    if not user_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found"
+        )
+
+    user = user_result.data[0]
+
+    if user["role"] in ["admin", "super_admin"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot expel admin"
+        )
+
+    (
+        supabase.table("users")
+        .update({"is_active": False})
+        .eq("user_id", user_id)
+        .execute()
+    )
+
     try:
         await send_push(
             recipients=[user_id],
             data={
                 "title": "Expulsado del Círculo",
-                "message": "Has sido expulsado del círculo de estudios por un administrador.",
+                "message": (
+                    "Has sido expulsado del círculo de estudios "
+                    "por un administrador."
+                )
             }
         )
-    except Exception as e:
-        logger.warning(f"Failed to send expulsion notification: {e}")
-    
+    except Exception as error:
+        logger.warning(
+            f"Failed to send expulsion notification: {error}"
+        )
+
     return {"status": "success"}
+
 
 # ===== ANNOUNCEMENT ENDPOINTS =====
 
 @api_router.post("/announcements", status_code=201)
-async def create_announcement(announcement: AnnouncementCreate, current_user: dict = Depends(require_admin)):
-    if announcement.priority not in ["normal", "important", "urgent"]:
-        raise HTTPException(status_code=400, detail="Invalid priority")
-    
+async def create_announcement(
+    announcement: AnnouncementCreate,
+    current_user: dict = Depends(require_admin)
+):
+    if announcement.priority not in [
+        "normal",
+        "important",
+        "urgent"
+    ]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid priority"
+        )
+
     announcement_obj = Announcement(
         title=announcement.title,
         content=announcement.content,
@@ -960,78 +1726,148 @@ async def create_announcement(announcement: AnnouncementCreate, current_user: di
         created_by=current_user["user_id"],
         created_by_name=current_user["full_name"]
     )
-    
-    await db.announcements.insert_one(announcement_obj.model_dump())
-    
-    # Send push notification to all active members
+
+    supabase.table("announcements").insert(
+        announcement_obj.model_dump(mode="json")
+    ).execute()
+
     try:
-        members = await db.users.find(
-            {"is_active": True},
-            {"_id": 0, "user_id": 1}
-        ).to_list(1000)
-        
-        member_ids = [m["user_id"] for m in members if m["user_id"] != current_user["user_id"]]
-        
-        priority_emoji = "📢" if announcement.priority == "normal" else "⚠️" if announcement.priority == "important" else "🚨"
-        
+        members_result = (
+            supabase.table("users")
+            .select("user_id")
+            .eq("is_active", True)
+            .limit(1000)
+            .execute()
+        )
+
+        member_ids = [
+            member["user_id"]
+            for member in (members_result.data or [])
+            if member["user_id"] != current_user["user_id"]
+        ]
+
+        priority_emoji = {
+            "normal": "📢",
+            "important": "⚠️",
+            "urgent": "🚨"
+        }[announcement.priority]
+
         await send_push(
             recipients=member_ids,
             data={
-                "title": f"{priority_emoji} Nuevo Comunicado",
+                "title": (
+                    f"{priority_emoji} Nuevo Comunicado"
+                ),
                 "message": announcement.title,
                 "action_url": "/announcements"
             }
         )
-    except Exception as e:
-        logger.warning(f"Failed to send announcement notification: {e}")
-    
+    except Exception as error:
+        logger.warning(
+            "Failed to send announcement "
+            f"notification: {error}"
+        )
+
     return announcement_obj
 
+
 @api_router.get("/announcements")
-async def get_announcements(current_user: dict = Depends(get_current_user)):
-    announcements = await db.announcements.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    return announcements
+async def get_announcements(
+    current_user: dict = Depends(get_current_user)
+):
+    result = (
+        supabase.table("announcements")
+        .select("*")
+        .order("created_at", desc=True)
+        .limit(1000)
+        .execute()
+    )
+
+    return result.data or []
+
 
 @api_router.delete("/announcements/{announcement_id}")
-async def delete_announcement(announcement_id: str, current_user: dict = Depends(require_admin)):
-    result = await db.announcements.delete_one({"announcement_id": announcement_id})
-    if result.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Announcement not found")
+async def delete_announcement(
+    announcement_id: str,
+    current_user: dict = Depends(require_admin)
+):
+    existing_result = (
+        supabase.table("announcements")
+        .select("announcement_id")
+        .eq("announcement_id", announcement_id)
+        .limit(1)
+        .execute()
+    )
+
+    if not existing_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="Announcement not found"
+        )
+
+    (
+        supabase.table("announcements")
+        .delete()
+        .eq("announcement_id", announcement_id)
+        .execute()
+    )
+
     return {"status": "success"}
+
 
 # ===== PROFILE ENDPOINTS =====
 
 @api_router.put("/profile")
-async def update_profile(update: UserUpdate, current_user: dict = Depends(get_current_user)):
-    update_data = {k: v for k, v in update.model_dump().items() if v is not None}
-    
+async def update_profile(
+    update: UserUpdate,
+    current_user: dict = Depends(get_current_user)
+):
+    update_data = {
+        key: value
+        for key, value in update.model_dump().items()
+        if value is not None
+    }
+
     if update_data:
-        await db.users.update_one(
-            {"user_id": current_user["user_id"]},
-            {"$set": update_data}
+        (
+            supabase.table("users")
+            .update(update_data)
+            .eq("user_id", current_user["user_id"])
+            .execute()
         )
-    
-    # Get updated user
-    user = await db.users.find_one({"user_id": current_user["user_id"]}, {"_id": 0})
-    return user
+
+    user_result = (
+        supabase.table("users")
+        .select("*")
+        .eq("user_id", current_user["user_id"])
+        .limit(1)
+        .execute()
+    )
+
+    if not user_result.data:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found"
+        )
+
+    return user_result.data[0]
+
 
 # ===== INITIALIZATION =====
 
 @app.on_event("startup")
 async def startup_db():
-    # Create indexes
-    await db.users.create_index("email", unique=True)
-    await db.users.create_index("user_id", unique=True)
-    await db.users.create_index("university_code", unique=True)
-    await db.user_sessions.create_index("session_token", unique=True)
-    await db.user_sessions.create_index("user_id")
-    await db.requests.create_index("request_id", unique=True)
-    await db.requests.create_index("email")
-    await db.sessions.create_index("session_id", unique=True)
-    
-    # Create super admin if not exists
-    super_admin = await db.users.find_one({"role": "super_admin"}, {"_id": 0})
-    if not super_admin:
+    # Los índices ya fueron creados mediante schema.sql.
+
+    super_admin_result = (
+        supabase.table("users")
+        .select("*")
+        .eq("role", "super_admin")
+        .limit(1)
+        .execute()
+    )
+
+    if not super_admin_result.data:
         super_admin = User(
             email="gesh150109@gmail.com",
             full_name="Gabriel Shahuano",
@@ -1039,9 +1875,14 @@ async def startup_db():
             phone_number="0000000000",
             role="super_admin"
         )
-        await db.users.insert_one(super_admin.model_dump())
-        logger.info("Super admin created: Gabriel Shahuano")
 
+        supabase.table("users").insert(
+            super_admin.model_dump(mode="json")
+        ).execute()
+
+        logger.info(
+            "Super admin created: Gabriel Shahuano"
+        )
 # Include the router in the main app
 app.include_router(api_router)
 

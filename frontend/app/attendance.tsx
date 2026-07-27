@@ -89,73 +89,95 @@ export default function Attendance() {
   };
 
   const handleSubmitAttendance = async () => {
-    if (!selectedSession) {
-      Alert.alert('Error', 'Por favor selecciona una sesión');
-      return;
-    }
+  if (!selectedSession) {
+    Alert.alert('Error', 'Por favor selecciona una sesión');
+    return;
+  }
 
-    Alert.alert(
-      'Confirmar Asistencia',
-      `¿Estás seguro de registrar la asistencia para "${selectedSession.title}"?\n\n` +
+  const confirmed =
+    typeof window === 'undefined' ||
+    window.confirm(
+      `¿Registrar la asistencia para "${selectedSession.title}"?\n\n` +
         `Presentes: ${attendees.size}\n` +
         `Ausentes: ${members.length - attendees.size}\n\n` +
-        `Los miembros con 3 faltas serán expulsados automáticamente.`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Registrar',
-          onPress: async () => {
-            setLoading(true);
-
-            try {
-              const token = await storage.secureGet('session_token', null);
-              if (!token) return;
-
-              const response = await fetch(`${BACKEND_URL}/api/attendance`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({
-                  session_id: selectedSession.session_id,
-                  attendees: Array.from(attendees),
-                }),
-              });
-
-              if (response.ok) {
-                const data = await response.json();
-                
-                let message = 'Asistencia registrada correctamente';
-                if (data.expelled_users && data.expelled_users.length > 0) {
-                  message += `\n\n⚠️ ${data.expelled_users.length} miembro(s) expulsado(s) por 3 faltas.`;
-                }
-
-                Alert.alert('Éxito', message);
-                setSelectedSession(null);
-                setAttendees(new Set());
-                await fetchData();
-              } else {
-                const error = await response.json();
-                Alert.alert('Error', error.detail || 'Error al registrar asistencia');
-              }
-            } catch (error) {
-              console.error('Submit attendance error:', error);
-              Alert.alert('Error', 'Error de conexión');
-            } finally {
-              setLoading(false);
-            }
-          },
-        },
-      ]
+        `Los miembros con 3 faltas serán expulsados automáticamente.`
     );
-  };
+
+  if (!confirmed) return;
+
+  setLoading(true);
+
+  try {
+    const token = await storage.secureGet('session_token', null);
+    if (!token) return;
+
+    const response = await fetch(`${BACKEND_URL}/api/attendance`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        session_id: selectedSession.session_id,
+        attendees: Array.from(attendees),
+      }),
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+
+      let message = 'Asistencia registrada correctamente';
+
+      if (data.expelled_users?.length > 0) {
+        message += `\n\n${data.expelled_users.length} miembro(s) expulsado(s) por 3 faltas.`;
+      }
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Éxito', message);
+      }
+
+      setSelectedSession(null);
+      setAttendees(new Set());
+      await fetchData();
+    } else {
+      const error = await response.json();
+      const message = error.detail || 'Error al registrar asistencia';
+
+      if (typeof window !== 'undefined') {
+        window.alert(message);
+      } else {
+        Alert.alert('Error', message);
+      }
+    }
+  } catch (error) {
+    console.error('Submit attendance error:', error);
+
+    if (typeof window !== 'undefined') {
+      window.alert('Error de conexión');
+    } else {
+      Alert.alert('Error', 'Error de conexión');
+    }
+  } finally {
+    setLoading(false);
+  }
+};
+
+    
+  
 
   if (!selectedSession) {
     return (
       <SafeAreaView style={styles.container}>
         <View style={styles.header}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+          <TouchableOpacity onPress={() => {
+  if (router.canGoBack()) {
+    router.back();
+  } else {
+    router.replace('/dashboard');
+  }
+}} style={styles.backButton}>
             <Ionicons name="arrow-back" size={24} color="#00D9FF" />
           </TouchableOpacity>
           <Text style={styles.title}>Tomar Asistencia</Text>
