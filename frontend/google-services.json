@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "794987887867",
+    "project_id": "bytecode-5c5d2",
+    "storage_bucket": "bytecode-5c5d2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:794987887867:android:47e2b6e0d604643c14445e",
+        "android_client_info": {
+          "package_name": "com.bytecode.circulodeestudios"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCyGuJhCdse30og7PBwcOJ0gt_YTZ00vo4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

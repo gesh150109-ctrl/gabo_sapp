@@ -12,6 +12,8 @@ import uuid
 from datetime import datetime, timezone, timedelta
 import httpx
 import base64
+import firebase_admin
+from firebase_admin import messaging
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -33,15 +35,7 @@ else:
     client = None
     db = None
 
-# Push notification setup
-PUSH_BASE_URL = "https://integrations.emergentagent.com"
-PUSH_KEY = os.environ.get("EMERGENT_PUSH_KEY", "placeholder")
 
-_push_client = httpx.AsyncClient(
-    base_url=PUSH_BASE_URL,
-    headers={"X-Push-Key": PUSH_KEY},
-    timeout=10.0,
-)
 
 # Create the main app without a prefix
 app = FastAPI()
@@ -55,6 +49,24 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+# ===== FIREBASE PUSH NOTIFICATIONS =====
+
+firebase_app = None
+
+try:
+    firebase_app = firebase_admin.get_app()
+except ValueError:
+    try:
+        firebase_app = firebase_admin.initialize_app(
+            options={"projectId": "bytecode-5c5d2"}
+        )
+        logger.info("Firebase Admin initialized successfully")
+    except Exception as exc:
+        logger.warning(
+            "Firebase Admin could not be initialized. "
+            f"Push notifications will be disabled: {exc}"
+        )
 
 # ===== MODELS =====
 
@@ -206,7 +218,8 @@ class AnnouncementCreate(BaseModel):
     priority: str = "normal"
 
 class RegisterPushBody(BaseModel):
-    user_id: str
+    user_id: Optional[str] = None
+    request_id: Optional[str] = None
     platform: str
     device_token: str
 
@@ -298,6 +311,90 @@ async def require_super_admin(current_user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Super admin access required")
     return current_user
 
+async def send_request_push(
+    request_id: str,
+    data: dict,
+) -> None:
+    try:
+        token_result = (
+            supabase.table("push_tokens")
+            .select("device_token")
+            .eq("request_id", request_id)
+            .execute()
+        )
+
+        tokens = [
+            row["device_token"]
+            for row in (token_result.data or [])
+            if row.get("device_token")
+        ]
+
+        if not tokens:
+            logger.info(
+                "No push tokens found for request %s",
+                request_id,
+            )
+            return
+
+        title = str(data.get("title", "ByteCode"))
+        message = str(data.get("message", ""))
+
+        notification_data = {
+            key: str(value)
+            for key, value in data.items()
+            if value is not None
+        }
+
+        firebase_message = messaging.MulticastMessage(
+            tokens=tokens,
+            notification=messaging.Notification(
+                title=title,
+                body=message,
+            ),
+            data=notification_data,
+            android=messaging.AndroidConfig(
+                priority="high",
+            ),
+        )
+
+        response = messaging.send_each_for_multicast(firebase_message)
+
+        logger.info(
+            "Request push sent. request_id=%s success=%s failure=%s",
+            request_id,
+            response.success_count,
+            response.failure_count,
+        )
+
+        invalid_tokens = []
+
+        for index, send_response in enumerate(response.responses):
+            if send_response.success:
+                continue
+
+            error_text = str(send_response.exception).lower()
+
+            if (
+                "registration-token-not-registered" in error_text
+                or "invalid-registration-token" in error_text
+                or "unregistered" in error_text
+            ):
+                invalid_tokens.append(tokens[index])
+
+        for invalid_token in invalid_tokens:
+            (
+                supabase.table("push_tokens")
+                .delete()
+                .eq("device_token", invalid_token)
+                .execute()
+            )
+
+    except Exception as exc:
+        logger.exception(
+            "Failed to send request push for %s: %s",
+            request_id,
+            exc,
+        )
 # ===== PUSH NOTIFICATION HELPER =====
 
 async def send_push(
@@ -305,42 +402,188 @@ async def send_push(
     data: dict,
     idempotency_key: Optional[str] = None,
 ) -> None:
+    """
+    Envía una notificación FCM a todos los dispositivos registrados
+    de los usuarios incluidos en recipients.
+
+    recipients contiene user_id, no tokens FCM.
+    idempotency_key se conserva para no cambiar las llamadas existentes.
+    """
+
     if not recipients:
         return
-    if len(recipients) > 100:
-        raise ValueError("max 100 recipients per /trigger call")
+
     if "title" not in data or "message" not in data:
         raise ValueError("data must include title and message")
-    
-    payload = {"recipients": recipients, "data": data}
-    if idempotency_key:
-        payload["$idempotency_key"] = idempotency_key
-    
+
+    if firebase_app is None:
+        logger.warning(
+            "Push notification skipped because Firebase is not initialized"
+        )
+        return
+
+    # Eliminar duplicados sin alterar el orden.
+    recipient_ids = list(dict.fromkeys(recipients))
+
     try:
-        resp = await _push_client.post("/api/v1/push/trigger", json=payload)
-        if resp.status_code == 401:
-            logger.warning("EMERGENT_PUSH_KEY missing or invalid")
-        elif resp.status_code >= 500:
-            logger.warning("Push provider unavailable")
-        else:
-            resp.raise_for_status()
-    except Exception as e:
-        logger.warning(f"Push notification failed (non-blocking): {e}")
+        token_result = (
+            supabase.table("push_tokens")
+            .select("device_token")
+            .in_("user_id", recipient_ids)
+            .execute()
+        )
+
+        tokens = list(
+            {
+                row["device_token"]
+                for row in (token_result.data or [])
+                if row.get("device_token")
+            }
+        )
+
+        if not tokens:
+            logger.info(
+                "No push tokens found for %s recipient(s)",
+                len(recipient_ids),
+            )
+            return
+
+        # FCM exige que los valores del campo data sean cadenas.
+        custom_data = {
+            str(key): str(value)
+            for key, value in data.items()
+            if key not in {"title", "message"} and value is not None
+        }
+
+        if idempotency_key:
+            custom_data["idempotency_key"] = str(idempotency_key)
+
+        invalid_tokens: List[str] = []
+        success_count = 0
+        failure_count = 0
+
+        # FCM admite hasta 500 tokens por mensaje multicast.
+        for start in range(0, len(tokens), 500):
+            token_batch = tokens[start:start + 500]
+
+            message = messaging.MulticastMessage(
+                notification=messaging.Notification(
+                    title=str(data["title"]),
+                    body=str(data["message"]),
+                ),
+                data=custom_data,
+                tokens=token_batch,
+                android=messaging.AndroidConfig(
+                    priority="high",
+                    notification=messaging.AndroidNotification(
+                        sound="default",
+                        channel_id="default",
+                    ),
+                ),
+            )
+
+            response = messaging.send_each_for_multicast(
+                message,
+                app=firebase_app,
+            )
+
+            success_count += response.success_count
+            failure_count += response.failure_count
+
+            for index, send_response in enumerate(response.responses):
+                if send_response.success:
+                    continue
+
+                exception = send_response.exception
+                exception_name = type(exception).__name__
+
+                logger.warning(
+                    "FCM failed for a device token: %s",
+                    exception,
+                )
+
+                if exception_name in {
+                    "UnregisteredError",
+                    "SenderIdMismatchError",
+                }:
+                    invalid_tokens.append(token_batch[index])
+
+        # Eliminar tokens que FCM confirmó como obsoletos o inválidos.
+        if invalid_tokens:
+            (
+                supabase.table("push_tokens")
+                .delete()
+                .in_("device_token", list(set(invalid_tokens)))
+                .execute()
+            )
+
+            logger.info(
+                "Removed %s invalid push token(s)",
+                len(set(invalid_tokens)),
+            )
+
+        logger.info(
+            "Push completed: %s successful, %s failed",
+            success_count,
+            failure_count,
+        )
+
+    except Exception as exc:
+        # Una notificación fallida no debe bloquear la operación principal.
+        logger.exception(
+            "Push notification failed (non-blocking): %s",
+            exc,
+        )
+
 
 @api_router.post("/register-push", status_code=201)
 async def register_push(body: RegisterPushBody):
-    try:
-        resp = await _push_client.post("/api/v1/push/users/register", json=body.model_dump())
-        if resp.status_code == 401:
-            raise HTTPException(500, "EMERGENT_PUSH_KEY missing or invalid")
-        if resp.status_code >= 500:
-            raise HTTPException(502, "Push provider unavailable")
-        resp.raise_for_status()
-        return {"status": "registered"}
-    except httpx.HTTPError as e:
-        logger.error(f"Push registration failed: {e}")
-        raise HTTPException(500, "Failed to register push token")
+    if not body.user_id and not body.request_id:
+        raise HTTPException(
+            status_code=400,
+            detail="user_id or request_id is required",
+        )
 
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+
+        token_data = {
+            "user_id": body.user_id,
+            "request_id": body.request_id,
+            "platform": body.platform,
+            "device_token": body.device_token,
+            "updated_at": now,
+        }
+
+        # Cuando el usuario finalmente inicia sesión, el mismo token
+        # deja de estar asociado a la solicitud pendiente.
+        if body.user_id:
+            token_data["request_id"] = None
+
+        (
+            supabase.table("push_tokens")
+            .upsert(
+                token_data,
+                on_conflict="device_token",
+            )
+            .execute()
+        )
+
+        logger.info(
+            "Push token registered. user_id=%s request_id=%s platform=%s",
+            body.user_id,
+            body.request_id,
+            body.platform,
+        )
+
+        return {"status": "registered"}
+
+    except Exception as exc:
+        logger.exception("Push registration failed: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to register push token",
+        )
 # ===== AUTH ENDPOINTS =====
 
 @api_router.get("/auth/me")
@@ -354,62 +597,148 @@ async def logout():
 
 ## ===== REQUEST ENDPOINTS =====
 
-@api_router.post("/requests", status_code=201)
-async def create_request(req: RequestCreate):
-    # Comprobar si ya existe una solicitud con el mismo correo
-    email_result = (
+@api_router.post("/requests/{request_id}/decide")
+async def decide_request(
+    request_id: str,
+    decision: RequestDecision,
+    current_user: dict = Depends(require_admin),
+):
+    request_result = (
         supabase.table("requests")
-        .select("request_id")
-        .eq("email", str(req.email))
+        .select("*")
+        .eq("request_id", request_id)
         .limit(1)
         .execute()
     )
 
-    # Comprobar si ya existe una solicitud con el mismo código
-    code_result = (
-        supabase.table("requests")
-        .select("request_id")
-        .eq("university_code", req.university_code)
-        .limit(1)
-        .execute()
-    )
-
-    if email_result.data or code_result.data:
+    if not request_result.data:
         raise HTTPException(
-            status_code=400,
-            detail="Request already exists with this email or university code"
+            status_code=404,
+            detail="Request not found",
         )
 
-    # Comprobar si la persona ya es usuaria
-    user_email_result = (
-        supabase.table("users")
-        .select("user_id")
-        .eq("email", str(req.email))
-        .limit(1)
-        .execute()
-    )
+    request = request_result.data[0]
 
-    user_code_result = (
-        supabase.table("users")
-        .select("user_id")
-        .eq("university_code", req.university_code)
-        .limit(1)
-        .execute()
-    )
-
-    if user_email_result.data or user_code_result.data:
+    if request["status"] != "pending":
         raise HTTPException(
             status_code=400,
-            detail="User already exists"
+            detail="Request already decided",
         )
 
-    request_obj = Request(**req.model_dump())
+    if decision.decision not in ["approved", "rejected"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid decision",
+        )
 
-    supabase.table("requests").insert(
-        request_obj.model_dump(mode="json")
+    if (
+        decision.decision == "rejected"
+        and not decision.rejection_reason
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Rejection reason is required",
+        )
+
+    update_data = {
+        "status": decision.decision,
+        "decided_by": current_user["user_id"],
+        "decided_at": datetime.now(timezone.utc).isoformat(),
+        "rejection_reason": (
+            decision.rejection_reason
+            if decision.decision == "rejected"
+            else None
+        ),
+    }
+
+    supabase.table("requests").update(
+        update_data
+    ).eq(
+        "request_id",
+        request_id,
     ).execute()
 
-    return request_obj
+    if decision.decision == "approved":
+        user = User(
+            email=request["email"],
+            full_name=request["full_name"],
+            university_code=request["university_code"],
+            phone_number=request["phone_number"],
+            role="member",
+        )
+
+        supabase.table("users").insert(
+            user.model_dump(mode="json")
+        ).execute()
+
+        try:
+            await send_request_push(
+                request_id=request_id,
+                data={
+                    "title": "¡Solicitud aprobada! 🎉",
+                    "message": (
+                        "Tu solicitud ha sido aprobada. "
+                        "Ya puedes iniciar sesión en ByteCode."
+                    ),
+                    "status": "approved",
+                    "request_id": request_id,
+                    "action_url": "/login",
+                },
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to send approval notification "
+                "for request %s: %s",
+                request_id,
+                exc,
+            )
+
+        logger.info(
+            "Request %s approved. User %s created.",
+            request_id,
+            user.user_id,
+        )
+
+    else:
+        rejection_message = (
+            "Tu solicitud para ingresar a ByteCode fue rechazada."
+        )
+
+        if decision.rejection_reason:
+            rejection_message += (
+                f" Motivo: {decision.rejection_reason}"
+            )
+
+        try:
+            await send_request_push(
+                request_id=request_id,
+                data={
+                    "title": "Solicitud rechazada",
+                    "message": rejection_message,
+                    "status": "rejected",
+                    "request_id": request_id,
+                    "action_url": "/",
+                },
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to send rejection notification "
+                "for request %s: %s",
+                request_id,
+                exc,
+            )
+
+        logger.info(
+            "Request %s rejected. Reason: %s",
+            request_id,
+            decision.rejection_reason,
+        )
+
+    return {
+        "status": "success",
+        "decision": decision.decision,
+        "request_id": request_id,
+    }
 
 
 @api_router.get("/requests")
@@ -451,89 +780,6 @@ async def get_requests(current_user: dict = Depends(require_admin)):
     return requests
 
 
-@api_router.post("/requests/{request_id}/decide")
-async def decide_request(
-    request_id: str,
-    decision: RequestDecision,
-    current_user: dict = Depends(require_admin)
-):
-    request_result = (
-        supabase.table("requests")
-        .select("*")
-        .eq("request_id", request_id)
-        .limit(1)
-        .execute()
-    )
-
-    if not request_result.data:
-        raise HTTPException(
-            status_code=404,
-            detail="Request not found"
-        )
-
-    request = request_result.data[0]
-
-    if request["status"] != "pending":
-        raise HTTPException(
-            status_code=400,
-            detail="Request already decided"
-        )
-
-    if decision.decision not in ["approved", "rejected"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid decision"
-        )
-
-    update_data = {
-        "status": decision.decision,
-        "decided_by": current_user["user_id"],
-        "decided_at": datetime.now(timezone.utc).isoformat(),
-        "rejection_reason": decision.rejection_reason
-    }
-
-    supabase.table("requests").update(
-        update_data
-    ).eq(
-        "request_id", request_id
-    ).execute()
-
-    # Si se aprueba, crear al usuario
-    if decision.decision == "approved":
-        user = User(
-            email=request["email"],
-            full_name=request["full_name"],
-            university_code=request["university_code"],
-            phone_number=request["phone_number"],
-            role="member"
-        )
-
-        supabase.table("users").insert(
-            user.model_dump(mode="json")
-        ).execute()
-
-        try:
-            await send_push(
-                recipients=[user.user_id],
-                data={
-                    "title": "¡Solicitud Aprobada! 🎉",
-                    "message": (
-                        "Tu solicitud ha sido aprobada. "
-                        "Ya puedes iniciar sesión en ByteCode."
-                    )
-                }
-            )
-        except Exception as e:
-            logger.warning(
-                f"Failed to send approval notification: {e}"
-            )
-    else:
-        logger.info(
-            f"Request {request_id} rejected. "
-            f"Reason: {decision.rejection_reason}"
-        )
-
-    return {"status": "success"}
 
 
 # ===== VOTE ENDPOINTS =====
@@ -1896,5 +2142,5 @@ app.add_middleware(
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    client.close()
-    await _push_client.aclose()
+    if client:
+        client.close()
