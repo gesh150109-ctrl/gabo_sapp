@@ -68,56 +68,76 @@ export default function Members() {
   memberId: string,
   memberName: string
 ) => {
+  console.log("=== PROMOTE ===");
+  console.log("1. Entró");
+  console.log("window:", typeof window);
+  console.log("window.confirm:", typeof (window as any)?.confirm);
+
   const confirmed =
-    typeof window === 'undefined' ||
+    typeof window === "undefined" ||
     window.confirm(
       `¿Estás seguro que deseas promover a ${memberName} como administrador?`
     );
 
+  console.log("2. Confirmado:", confirmed);
+
   if (!confirmed) return;
 
   try {
-    const token = await storage.secureGet('session_token', null);
-    if (!token) return;
+    const token = await storage.secureGet("session_token", null);
+    console.log("3. Token:", token ? "OK" : "NULL");
+
+    if (!token) {
+      Alert.alert("Debug", "No hay token");
+      return;
+    }
+
+    console.log("4. Antes del fetch");
 
     const response = await fetch(
       `${BACKEND_URL}/api/members/${memberId}/promote`,
       {
-        method: 'POST',
+        method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
         },
       }
     );
 
-    if (response.ok) {
-      const message = 'Miembro promovido a administrador';
+    console.log("5. Status:", response.status);
 
-      if (typeof window !== 'undefined') {
+    if (response.ok) {
+      console.log("6. Éxito");
+
+      const message = "Miembro promovido a administrador";
+
+      if (typeof window !== "undefined") {
         window.alert(message);
       } else {
-        Alert.alert('Éxito', message);
+        Alert.alert("Éxito", message);
       }
 
       await fetchMembers();
     } else {
       const error = await response.json();
-      const message =
-        error.detail || 'Error al promover miembro';
+      console.log("7. Error:", error);
 
-      if (typeof window !== 'undefined') {
+      const message =
+        error.detail || "Error al promover miembro";
+
+      if (typeof window !== "undefined") {
         window.alert(message);
       } else {
-        Alert.alert('Error', message);
+        Alert.alert("Error", message);
       }
     }
   } catch (error) {
-    console.error('Promote error:', error);
+    console.log("8. EXCEPCIÓN:", error);
 
-    if (typeof window !== 'undefined') {
-      window.alert('Error de conexión');
+    if (typeof window !== "undefined") {
+      window.alert("Error de conexión");
     } else {
-      Alert.alert('Error', 'Error de conexión');
+      Alert.alert("Error", String(error));
     }
   }
 };
@@ -126,56 +146,69 @@ export default function Members() {
   memberId: string,
   memberName: string
 ) => {
-  const confirmed =
-    typeof window === 'undefined' ||
-    window.confirm(
-      `¿Estás seguro que deseas remover los privilegios de administrador de ${memberName}?`
-    );
+  console.log("=== DEMOTE ===");
+  console.log("1. Entró");
+  console.log("window:", typeof window);
+  console.log("window.confirm:", typeof (window as any)?.confirm);
 
-  if (!confirmed) return;
+  // PRUEBA TEMPORAL
+const confirmed = true;
 
   try {
-    const token = await storage.secureGet('session_token', null);
-    if (!token) return;
+    const token = await storage.secureGet("session_token", null);
+    console.log("3. Token:", token ? "OK" : "NULL");
+
+    if (!token) {
+      Alert.alert("Debug", "No hay token");
+      return;
+    }
+
+    console.log("4. Antes del fetch");
 
     const response = await fetch(
       `${BACKEND_URL}/api/members/${memberId}/demote`,
       {
-        method: 'POST',
+        method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
         },
       }
     );
 
-    if (response.ok) {
-      const message = 'Privilegios de administrador removidos';
+    console.log("5. Status:", response.status);
 
-      if (typeof window !== 'undefined') {
+    if (response.ok) {
+      console.log("6. Éxito");
+
+      const message = "Privilegios de administrador removidos";
+
+      if (typeof window !== "undefined") {
         window.alert(message);
       } else {
-        Alert.alert('Éxito', message);
+        Alert.alert("Éxito", message);
       }
 
       await fetchMembers();
     } else {
       const error = await response.json();
-      const message =
-        error.detail || 'Error al remover privilegios';
+      console.log("7. Error:", error);
 
-      if (typeof window !== 'undefined') {
+      const message =
+        error.detail || "Error al remover privilegios";
+
+      if (typeof window !== "undefined") {
         window.alert(message);
       } else {
-        Alert.alert('Error', message);
+        Alert.alert("Error", message);
       }
     }
   } catch (error) {
-    console.error('Demote error:', error);
+    console.log("8. EXCEPCIÓN:", error);
 
-    if (typeof window !== 'undefined') {
-      window.alert('Error de conexión');
+    if (typeof window !== "undefined") {
+      window.alert("Error de conexión");
     } else {
-      Alert.alert('Error', 'Error de conexión');
+      Alert.alert("Error", String(error));
     }
   }
 };

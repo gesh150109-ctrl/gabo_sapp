@@ -13,7 +13,8 @@ from datetime import datetime, timezone, timedelta
 import httpx
 import base64
 import firebase_admin
-from firebase_admin import messaging
+from firebase_admin import credentials, messaging
+import json
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -58,14 +59,19 @@ try:
     firebase_app = firebase_admin.get_app()
 except ValueError:
     try:
-        firebase_app = firebase_admin.initialize_app(
-            options={"projectId": "bytecode-5c5d2"}
+        service_account = json.loads(
+            os.environ["FIREBASE_SERVICE_ACCOUNT"]
         )
+
+        cred = credentials.Certificate(service_account)
+
+        firebase_app = firebase_admin.initialize_app(cred)
+
         logger.info("Firebase Admin initialized successfully")
-    except Exception as exc:
-        logger.warning(
-            "Firebase Admin could not be initialized. "
-            f"Push notifications will be disabled: {exc}"
+
+    except Exception:
+        logger.exception(
+            "Firebase Admin initialization failed"
         )
 
 # ===== MODELS =====
@@ -596,6 +602,62 @@ async def logout():
     return {"status": "logged out"}
 
 ## ===== REQUEST ENDPOINTS =====
+@api_router.post("/requests", status_code=201)
+async def create_request(req: RequestCreate):
+    # Comprobar si ya existe una solicitud con el mismo correo
+    email_result = (
+        supabase.table("requests")
+        .select("request_id")
+        .eq("email", str(req.email))
+        .limit(1)
+        .execute()
+    )
+
+    # Comprobar si ya existe una solicitud con el mismo código
+    code_result = (
+        supabase.table("requests")
+        .select("request_id")
+        .eq("university_code", req.university_code)
+        .limit(1)
+        .execute()
+    )
+
+    if email_result.data or code_result.data:
+        raise HTTPException(
+            status_code=400,
+            detail="Request already exists with this email or university code"
+        )
+
+    # Comprobar si la persona ya es usuaria
+    user_email_result = (
+        supabase.table("users")
+        .select("user_id")
+        .eq("email", str(req.email))
+        .limit(1)
+        .execute()
+    )
+
+    user_code_result = (
+        supabase.table("users")
+        .select("user_id")
+        .eq("university_code", req.university_code)
+        .limit(1)
+        .execute()
+    )
+
+    if user_email_result.data or user_code_result.data:
+        raise HTTPException(
+            status_code=400,
+            detail="User already exists"
+        )
+
+    request_obj = Request(**req.model_dump())
+
+    supabase.table("requests").insert(
+        request_obj.model_dump(mode="json")
+    ).execute()
+
+    return request_obj
 
 @api_router.post("/requests/{request_id}/decide")
 async def decide_request(
