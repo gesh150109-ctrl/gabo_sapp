@@ -26,6 +26,8 @@
       "package": "com.bytecode.circulodeestudios",
       "permissions": [
         "android.permission.POST_NOTIFICATIONS",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        
         "android.permission.READ_EXTERNAL_STORAGE"
       ]
     },
@@ -61,6 +63,12 @@
       "eas": {
         "projectId": "19d4b2ba-77ec-4431-a184-1c3c57162a27"
       }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/19d4b2ba-77ec-4431-a184-1c3c57162a27"
     }
   }
 }
