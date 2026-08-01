@@ -74,6 +74,7 @@ export const AuthProvider: React.FC<{
     } catch (error) {
       console.log('Push registration error:', error);
     }
+    
   };
 
   const loadBackendUser = async (accessToken: string) => {
@@ -142,79 +143,124 @@ export const AuthProvider: React.FC<{
     }
   };
 
-  const login = async () => {
-    try {
-      let redirectUrl: string;
+ const login = async () => {
+  try {
+    console.log("LOGIN 1 - Inicio");
 
-      if (Platform.OS === 'web') {
-        redirectUrl = `${window.location.origin}/`;
-      } else {
-        redirectUrl = Linking.createURL('');
-      }
+    let redirectUrl: string;
 
-      const { data, error } =
-        await supabase.auth.signInWithOAuth({
-          provider: 'google',
-          options: {
-            redirectTo: redirectUrl,
-            skipBrowserRedirect: Platform.OS !== 'web',
-          },
-        });
+    if (Platform.OS === "web") {
+      redirectUrl = `${window.location.origin}/`;
+    } else {
+      redirectUrl = Linking.createURL("");
+    }
 
-      if (error) {
-        throw error;
-      }
+    console.log("LOGIN 2 - Redirect URL:", redirectUrl);
+
+    const { data, error } =
+      await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo: redirectUrl,
+          skipBrowserRedirect: Platform.OS !== "web",
+        },
+      });
+
+    console.log("LOGIN 3 - signInWithOAuth:", data);
+
+    if (error) {
+      console.log("LOGIN ERROR:", error);
+      throw error;
+    }
+
+    if (Platform.OS !== "web" && data.url) {
+      console.log("LOGIN 4 - Antes de openAuthSession");
+
+      const result =
+        await WebBrowser.openAuthSessionAsync(
+          data.url,
+          redirectUrl,
+        );
+
+      console.log("LOGIN 5 - Resultado:", result);
 
       if (
-        Platform.OS !== 'web' &&
-        data.url
+        result.type === "success" &&
+        result.url
       ) {
-        const result =
-          await WebBrowser.openAuthSessionAsync(
-            data.url,
-            redirectUrl,
+        console.log("LOGIN 6 - URL recibida:", result.url);
+
+        const parsedUrl = new URL(result.url);
+
+        const hashParams = new URLSearchParams(
+          parsedUrl.hash.replace("#", "")
+        );
+
+        const accessToken =
+          hashParams.get("access_token");
+
+        const refreshToken =
+          hashParams.get("refresh_token");
+
+        console.log(
+          "LOGIN 7 - Tokens:",
+          !!accessToken,
+          !!refreshToken
+        );
+
+        if (accessToken && refreshToken) {
+          const {
+            data: sessionData,
+            error: sessionError,
+          } = await supabase.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          });
+
+          console.log(
+            "LOGIN 8 - setSession:",
+            sessionData
           );
 
-        if (
-          result.type === 'success' &&
-          result.url
-        ) {
-          const parsedUrl = new URL(result.url);
-
-          const hashParams = new URLSearchParams(
-            parsedUrl.hash.replace('#', ''),
-          );
-
-          const accessToken =
-            hashParams.get('access_token');
-
-          const refreshToken =
-            hashParams.get('refresh_token');
-
-          if (accessToken && refreshToken) {
-            const { data: sessionData, error: sessionError } =
-              await supabase.auth.setSession({
-                access_token: accessToken,
-                refresh_token: refreshToken,
-              });
-
-            if (sessionError) {
-              throw sessionError;
-            }
-
-            if (sessionData.session?.access_token) {
-              await loadBackendUser(
-                sessionData.session.access_token,
-              );
-            }
+          if (sessionError) {
+            console.log(
+              "LOGIN 8 ERROR:",
+              sessionError
+            );
+            throw sessionError;
           }
+
+          if (sessionData.session?.access_token) {
+            console.log(
+              "LOGIN 9 - Cargando usuario..."
+            );
+
+            await loadBackendUser(
+              sessionData.session.access_token
+            );
+
+            console.log(
+              "LOGIN 10 - Login completado"
+            );
+          }
+        } else {
+          console.log(
+            "LOGIN 7 ERROR - No llegaron los tokens"
+          );
         }
+      } else {
+        console.log(
+          "LOGIN CANCELADO:",
+          result
+        );
       }
-    } catch (error) {
-      console.error('Login error:', error);
-      alert('Error al iniciar sesión');
     }
-  };
+  } catch (error) {
+    console.error("LOGIN EXCEPCIÓN:", error);
+    alert("Error al iniciar sesión");
+  }
+};
+  
 
   const logout = async () => {
     try {

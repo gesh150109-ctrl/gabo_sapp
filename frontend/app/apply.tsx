@@ -34,117 +34,165 @@ export default function Apply() {
   const [loading, setLoading] = useState(false);
 
   const registerRequestPushToken = async (
-    requestId: string
-  ): Promise<boolean> => {
-    if (Platform.OS === 'web') {
-      return false;
-    }
+  requestId: string
+): Promise<boolean> => {
+  if (Platform.OS === 'web') {
+    return false;
+  }
 
-    try {
-      if (Platform.OS === 'android') {
-        await Notifications.setNotificationChannelAsync(
-          'default',
-          {
-            name: 'Notificaciones',
-            importance:
-              Notifications.AndroidImportance.MAX,
-            vibrationPattern: [0, 250, 250, 250],
-          }
-        );
-      }
-
-      const currentPermissions =
-        await Notifications.getPermissionsAsync();
-
-      let finalStatus = currentPermissions.status;
-
-      if (finalStatus !== 'granted') {
-        const requestedPermissions =
-          await Notifications.requestPermissionsAsync();
-
-        finalStatus = requestedPermissions.status;
-      }
-
-      if (finalStatus !== 'granted') {
-        console.log(
-          'El usuario no concedió permiso para notificaciones'
-        );
-        return false;
-      }
-
-      const tokenResult =
-        await Notifications.getDevicePushTokenAsync();
-
-      const deviceToken = tokenResult.data;
-
-      if (!deviceToken) {
-        console.warn(
-          'Firebase no devolvió un token del dispositivo'
-        );
-        return false;
-      }
-
-      const registerResponse = await fetch(
-        `${BACKEND_URL}/api/register-push`,
+  try {
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync(
+        'default',
         {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            request_id: requestId,
-            user_id: null,
-            platform: Platform.OS,
-            device_token: deviceToken,
-          }),
+          name: 'Notificaciones',
+          importance:
+            Notifications.AndroidImportance.MAX,
+          vibrationPattern: [0, 250, 250, 250],
         }
       );
+    }
 
-      if (!registerResponse.ok) {
-        const errorText = await registerResponse.text();
+    const currentPermissions =
+      await Notifications.getPermissionsAsync();
 
-        console.warn(
-          'No se pudo registrar el token de la solicitud:',
-          registerResponse.status,
-          errorText
-        );
+    let finalStatus = currentPermissions.status;
 
-        return false;
-      }
+    if (finalStatus !== 'granted') {
+      const requestedPermissions =
+        await Notifications.requestPermissionsAsync();
 
+      finalStatus = requestedPermissions.status;
+    }
+
+    if (finalStatus !== 'granted') {
       console.log(
-        'Token registrado para la solicitud:',
-        requestId
+        'El usuario no concedió permiso para notificaciones'
       );
+      return false;
+    }
 
-      return true;
-    } catch (error) {
-      console.error(
-        'Error registrando notificaciones para la solicitud:',
-        error
+    const tokenResult =
+      await Notifications.getDevicePushTokenAsync();
+
+    const deviceToken = tokenResult.data;
+
+    if (!deviceToken) {
+      console.warn(
+        'Firebase no devolvió un token del dispositivo'
+      );
+      return false;
+    }
+
+    console.log(
+      'Enviando POST /register-push',
+      {
+        request_id: requestId,
+        platform: Platform.OS,
+        token_inicio: deviceToken.substring(0, 25),
+      }
+    );
+
+    const registerResponse = await fetch(
+      `${BACKEND_URL}/api/register-push`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          request_id: requestId,
+          user_id: null,
+          platform: Platform.OS,
+          device_token: deviceToken,
+        }),
+      }
+    );
+
+    console.log(
+      'register-push status:',
+      registerResponse.status
+    );
+
+    const responseText =
+      await registerResponse.text();
+
+    console.log(
+      'register-push response:',
+      responseText
+    );
+
+    if (!registerResponse.ok) {
+      console.warn(
+        'No se pudo registrar el token de la solicitud:',
+        registerResponse.status,
+        responseText
       );
 
       return false;
     }
-  };
+
+    console.log(
+      'Token registrado para la solicitud:',
+      requestId
+    );
+
+    return true;
+  } catch (error) {
+    console.error(
+      'Error registrando notificaciones para la solicitud:',
+      error
+    );
+
+    return false;
+  }
+};
 
   const handleSubmit = async () => {
-    const cleanedFormData = {
-      full_name: formData.full_name.trim(),
-      email: formData.email.trim().toLowerCase(),
-      university_code:
-        formData.university_code.trim(),
-      phone_number: formData.phone_number.trim(),
-    };
+  const cleanedFormData = {
+    full_name: formData.full_name.trim(),
+    email: formData.email.trim().toLowerCase(),
+    university_code: formData.university_code.trim(),
+    phone_number: formData.phone_number.trim(),
+  };
 
-    if (
-      !cleanedFormData.full_name ||
-      !cleanedFormData.email ||
-      !cleanedFormData.university_code ||
-      !cleanedFormData.phone_number
-    ) {
+  if (
+    !cleanedFormData.full_name ||
+    !cleanedFormData.email ||
+    !cleanedFormData.university_code ||
+    !cleanedFormData.phone_number
+  ) {
+    const message = 'Por favor completa todos los campos';
+
+    if (Platform.OS === 'web') {
+      window.alert(message);
+    } else {
+      Alert.alert('Error', message);
+    }
+
+    return;
+  }
+
+  setLoading(true);
+
+  try {
+    const response = await fetch(
+      `${BACKEND_URL}/api/requests`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(cleanedFormData),
+      }
+    );
+
+    const responseData = await response.json();
+
+    if (!response.ok) {
       const message =
-        'Por favor completa todos los campos';
+        responseData.detail ||
+        'Error al enviar la solicitud';
 
       if (Platform.OS === 'web') {
         window.alert(message);
@@ -155,98 +203,77 @@ export default function Apply() {
       return;
     }
 
-    setLoading(true);
+    const createdRequest =
+      responseData as CreatedRequest;
 
-    try {
-      const response = await fetch(
-        `${BACKEND_URL}/api/requests`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(cleanedFormData),
-        }
+    if (!createdRequest.request_id) {
+      throw new Error(
+        'El backend no devolvió el request_id'
+      );
+    }
+
+    console.log(
+      'Antes de registrar push. request_id =',
+      createdRequest.request_id
+    );
+
+    const notificationsRegistered =
+      await registerRequestPushToken(
+        createdRequest.request_id
       );
 
-      const responseData = await response.json();
+    console.log(
+      'Resultado registerRequestPushToken =',
+      notificationsRegistered
+    );
 
-      if (!response.ok) {
-        const message =
-          responseData.detail ||
-          'Error al enviar la solicitud';
+    let message =
+      'Tu solicitud ha sido enviada correctamente. ' +
+      'Los miembros votarán y los administradores ' +
+      'revisarán tu solicitud.';
 
-        if (Platform.OS === 'web') {
-          window.alert(message);
-        } else {
-          Alert.alert('Error', message);
-        }
-
-        return;
-      }
-
-      const createdRequest =
-        responseData as CreatedRequest;
-
-      if (!createdRequest.request_id) {
-        throw new Error(
-          'El backend no devolvió el request_id'
-        );
-      }
-
-      const notificationsRegistered =
-        await registerRequestPushToken(
-          createdRequest.request_id
-        );
-
-      let message =
-        'Tu solicitud ha sido enviada correctamente. ' +
-        'Los miembros votarán y los administradores ' +
-        'revisarán tu solicitud.';
-
-      if (
-        Platform.OS !== 'web' &&
-        notificationsRegistered
-      ) {
-        message +=
-          ' Recibirás una notificación cuando sea procesada.';
-      } else if (Platform.OS !== 'web') {
-        message +=
-          ' No se pudieron activar las notificaciones, ' +
-          'pero tu solicitud fue registrada correctamente.';
-      }
-
-      if (Platform.OS === 'web') {
-        window.alert(message);
-        router.back();
-      } else {
-        Alert.alert(
-          '¡Solicitud enviada!',
-          message,
-          [
-            {
-              text: 'Entendido',
-              onPress: () => router.back(),
-            },
-          ]
-        );
-      }
-    } catch (error) {
-      console.error('Apply error:', error);
-
-      const message =
-        'Error de conexión. Intenta nuevamente.';
-
-      if (Platform.OS === 'web') {
-        window.alert(message);
-      } else {
-        Alert.alert('Error', message);
-      }
-    } finally {
-      setLoading(false);
+    if (
+      Platform.OS !== 'web' &&
+      notificationsRegistered
+    ) {
+      message +=
+        ' Recibirás una notificación cuando sea procesada.';
+    } else if (Platform.OS !== 'web') {
+      message +=
+        ' No se pudieron activar las notificaciones, ' +
+        'pero tu solicitud fue registrada correctamente.';
     }
-  };
 
+    if (Platform.OS === 'web') {
+      window.alert(message);
+      router.back();
+    } else {
+      Alert.alert(
+        '¡Solicitud enviada!',
+        message,
+        [
+          {
+            text: 'Entendido',
+            onPress: () => router.back(),
+          },
+        ]
+      );
+    }
+  } catch (error) {
+    console.error('Apply error:', error);
+
+    const message =
+      'Error de conexión. Intenta nuevamente.';
+
+    if (Platform.OS === 'web') {
+      window.alert(message);
+    } else {
+      Alert.alert('Error', message);
+    }
+  } finally {
+    setLoading(false);
+  }
+};
   const handleGoBack = () => {
     if (router.canGoBack()) {
       router.back();

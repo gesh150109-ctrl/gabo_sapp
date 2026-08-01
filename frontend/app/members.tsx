@@ -64,152 +64,141 @@ export default function Members() {
     setRefreshing(false);
   };
 
-  const handlePromoteToAdmin = async (
+ const handlePromoteToAdmin = async (
   memberId: string,
   memberName: string
 ) => {
-  console.log("=== PROMOTE ===");
-  console.log("1. Entró");
-  console.log("window:", typeof window);
-  console.log("window.confirm:", typeof (window as any)?.confirm);
+  
 
-  const confirmed =
-    typeof window === "undefined" ||
-    window.confirm(
-      `¿Estás seguro que deseas promover a ${memberName} como administrador?`
-    );
-
-  console.log("2. Confirmado:", confirmed);
-
-  if (!confirmed) return;
 
   try {
-    const token = await storage.secureGet("session_token", null);
-    console.log("3. Token:", token ? "OK" : "NULL");
+
+    const token = await storage.secureGet<string | null>(
+      "session_token",
+      null
+    );
+
+    
 
     if (!token) {
-      Alert.alert("Debug", "No hay token");
+      Alert.alert("Error", "No hay sesión iniciada");
       return;
     }
 
-    console.log("4. Antes del fetch");
+    const url = `${BACKEND_URL}/api/members/${memberId}/promote`;
 
-    const response = await fetch(
-      `${BACKEND_URL}/api/members/${memberId}/promote`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
 
-    console.log("5. Status:", response.status);
+
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    
+
+    
+
+    let data: any = null;
+
+    try {
+      data = await response.json();
+
+      
+      
+    } catch {
+      
+    }
 
     if (response.ok) {
-      console.log("6. Éxito");
-
-      const message = "Miembro promovido a administrador";
-
-      if (typeof window !== "undefined") {
-        window.alert(message);
-      } else {
-        Alert.alert("Éxito", message);
-      }
+      Alert.alert(
+        "Éxito",
+        "Miembro promovido correctamente"
+      );
 
       await fetchMembers();
-    } else {
-      const error = await response.json();
-      console.log("7. Error:", error);
 
+      
+    } else {
       const message =
-        error.detail || "Error al promover miembro";
+        data?.detail ??
+        data?.message ??
+        "Error al promover miembro";
 
-      if (typeof window !== "undefined") {
-        window.alert(message);
-      } else {
-        Alert.alert("Error", message);
-      }
+      Alert.alert(
+        "Error del servidor",
+        message
+      );
     }
-  } catch (error) {
-    console.log("8. EXCEPCIÓN:", error);
+  } catch (error: any) {
+    console.error("ERROR COMPLETO:", error);
 
-    if (typeof window !== "undefined") {
-      window.alert("Error de conexión");
-    } else {
-      Alert.alert("Error", String(error));
-    }
+    Alert.alert(
+      "EXCEPCIÓN",
+      [
+        `Mensaje: ${error?.message ?? "Sin mensaje"}`,
+        `Nombre: ${error?.name ?? "Sin nombre"}`,
+        `Tipo: ${typeof error}`,
+      ].join("\n")
+    );
   }
+
 };
 
   const handleDemoteAdmin = async (
   memberId: string,
   memberName: string
 ) => {
-  console.log("=== DEMOTE ===");
-  console.log("1. Entró");
-  console.log("window:", typeof window);
-  console.log("window.confirm:", typeof (window as any)?.confirm);
-
-  // PRUEBA TEMPORAL
-const confirmed = true;
+  
+  
 
   try {
-    const token = await storage.secureGet("session_token", null);
-    console.log("3. Token:", token ? "OK" : "NULL");
+    
+    const token = await storage.secureGet<string | null>(
+      "session_token",
+      null
+    );
+
+    
 
     if (!token) {
-      Alert.alert("Debug", "No hay token");
+      Alert.alert("Error", "No hay sesión iniciada");
       return;
     }
 
-    console.log("4. Antes del fetch");
+    const url = `${BACKEND_URL}/api/members/${memberId}/demote`;
 
-    const response = await fetch(
-      `${BACKEND_URL}/api/members/${memberId}/demote`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
 
-    console.log("5. Status:", response.status);
+    let data: any = null;
+
+    try {
+      data = await response.json();
+    } catch {}
 
     if (response.ok) {
-      console.log("6. Éxito");
-
-      const message = "Privilegios de administrador removidos";
-
-      if (typeof window !== "undefined") {
-        window.alert(message);
-      } else {
-        Alert.alert("Éxito", message);
-      }
-
       await fetchMembers();
     } else {
-      const error = await response.json();
-      console.log("7. Error:", error);
-
-      const message =
-        error.detail || "Error al remover privilegios";
-
-      if (typeof window !== "undefined") {
-        window.alert(message);
-      } else {
-        Alert.alert("Error", message);
-      }
+      Alert.alert(
+        "ERROR SERVIDOR",
+        data?.detail ??
+          data?.message ??
+          "Error desconocido"
+      );
     }
-  } catch (error) {
-    console.log("8. EXCEPCIÓN:", error);
+  } catch (error: any) {
+    Alert.alert(
+      "EXCEPCIÓN",
+      error?.message ?? JSON.stringify(error)
+    );
 
-    if (typeof window !== "undefined") {
-      window.alert("Error de conexión");
-    } else {
-      Alert.alert("Error", String(error));
-    }
+    console.error(error);
   }
 };
 
@@ -362,42 +351,91 @@ const confirmed = true;
                 </View>
 
                 {isAdmin && member.user_id !== user?.user_id && (
-                  <View style={styles.actionsContainer}>
-                    {member.role === 'member' && (
-                      <TouchableOpacity
-                        style={styles.actionButton}
-                        onPress={() => handlePromoteToAdmin(member.user_id, member.full_name)}
-                      >
-                        <Ionicons name="arrow-up" size={18} color="#00D9FF" />
-                        <Text style={styles.actionButtonText}>Promover a Admin</Text>
-                      </TouchableOpacity>
-                    )}
+  <View style={styles.actionsContainer}>
 
-                    {member.role === 'admin' && isSuperAdmin && (
-                      <TouchableOpacity
-                        style={[styles.actionButton, styles.warningButton]}
-                        onPress={() => handleDemoteAdmin(member.user_id, member.full_name)}
-                      >
-                        <Ionicons name="arrow-down" size={18} color="#FF9800" />
-                        <Text style={[styles.actionButtonText, styles.warningButtonText]}>
-                          Remover Admin
-                        </Text>
-                      </TouchableOpacity>
-                    )}
+    {member.role === "member" && (
+      <TouchableOpacity
+        style={[styles.actionButton, styles.promoteButton]}
+        activeOpacity={0.85}
+        onPress={() =>
+          handlePromoteToAdmin(
+            member.user_id,
+            member.full_name
+          )
+        }
+      >
+        <Ionicons
+          name="arrow-up-circle"
+          size={20}
+          color="#22C55E"
+        />
+        <Text
+          style={[
+            styles.actionButtonText,
+            styles.promoteButtonText,
+          ]}
+        >
+          Promover a Admin
+        </Text>
+      </TouchableOpacity>
+    )}
 
-                    {member.role !== 'super_admin' && (
-                      <TouchableOpacity
-                        style={[styles.actionButton, styles.dangerButton]}
-                        onPress={() => handleExpelMember(member.user_id, member.full_name)}
-                      >
-                        <Ionicons name="close-circle" size={18} color="#FF6B6B" />
-                        <Text style={[styles.actionButtonText, styles.dangerButtonText]}>
-                          Expulsar
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                )}
+    {member.role === "admin" && isSuperAdmin && (
+      <TouchableOpacity
+        style={[styles.actionButton, styles.demoteButton]}
+        activeOpacity={0.85}
+        onPress={() =>
+          handleDemoteAdmin(
+            member.user_id,
+            member.full_name
+          )
+        }
+      >
+        <Ionicons
+          name="arrow-down-circle"
+          size={20}
+          color="#F59E0B"
+        />
+        <Text
+          style={[
+            styles.actionButtonText,
+            styles.demoteButtonText,
+          ]}
+        >
+          Remover Admin
+        </Text>
+      </TouchableOpacity>
+    )}
+
+    {member.role !== "super_admin" && (
+      <TouchableOpacity
+        style={[styles.actionButton, styles.expelButton]}
+        activeOpacity={0.85}
+        onPress={() =>
+          handleExpelMember(
+            member.user_id,
+            member.full_name
+          )
+        }
+      >
+        <Ionicons
+          name="trash"
+          size={20}
+          color="#EF4444"
+        />
+        <Text
+          style={[
+            styles.actionButtonText,
+            styles.expelButtonText,
+          ]}
+        >
+          Expulsar
+        </Text>
+      </TouchableOpacity>
+    )}
+
+  </View>
+)}
               </View>
             ))}
           </>
@@ -552,39 +590,65 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   actionsContainer: {
-    gap: 8,
+  marginTop: 10,
+  gap: 12,
+},
+
+actionButton: {
+  flexDirection: "row",
+  alignItems: "center",
+  justifyContent: "center",
+
+  paddingVertical: 13,
+  paddingHorizontal: 18,
+
+  borderRadius: 14,
+
+  borderWidth: 1.2,
+
+  shadowColor: "#000",
+  shadowOffset: {
+    width: 0,
+    height: 5,
   },
-  actionButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: 'rgba(0, 217, 255, 0.1)',
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#00D9FF',
-  },
-  warningButton: {
-    backgroundColor: 'rgba(255, 152, 0, 0.1)',
-    borderColor: '#FF9800',
-  },
-  dangerButton: {
-    backgroundColor: 'rgba(255, 107, 107, 0.1)',
-    borderColor: '#FF6B6B',
-  },
-  actionButtonText: {
-    color: '#00D9FF',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  warningButtonText: {
-    color: '#FF9800',
-  },
-  dangerButtonText: {
-    color: '#FF6B6B',
-  },
+  shadowOpacity: 0.35,
+  shadowRadius: 8,
+
+  elevation: 5,
+},
+
+actionButtonText: {
+  marginLeft: 8,
+  fontSize: 15,
+  fontWeight: "700",
+},
+
+promoteButton: {
+  backgroundColor: "rgba(34,197,94,0.12)",
+  borderColor: "#22C55E",
+},
+
+promoteButtonText: {
+  color: "#22C55E",
+},
+
+demoteButton: {
+  backgroundColor: "rgba(245,158,11,0.12)",
+  borderColor: "#F59E0B",
+},
+
+demoteButtonText: {
+  color: "#F59E0B",
+},
+
+expelButton: {
+  backgroundColor: "rgba(239,68,68,0.12)",
+  borderColor: "#EF4444",
+},
+
+expelButtonText: {
+  color: "#EF4444",
+},
   emptyState: {
     alignItems: 'center',
     justifyContent: 'center',

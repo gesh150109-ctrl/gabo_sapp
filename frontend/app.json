@@ -2,7 +2,7 @@
   "expo": {
     "name": "ByteCode",
     "slug": "bytecode",
-    "version": "1.0.1",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "bytecode",
@@ -17,20 +17,19 @@
       }
     },
     "android": {
-      "googleServicesFile": "./google-services.json",
-      "adaptiveIcon": {
-        "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#000000"
-      },
-      "edgeToEdgeEnabled": true,
-      "package": "com.bytecode.circulodeestudios",
-      "permissions": [
-        "android.permission.POST_NOTIFICATIONS",
-        "android.permission.READ_EXTERNAL_STORAGE",
-        
-        "android.permission.READ_EXTERNAL_STORAGE"
-      ]
-    },
+  "googleServicesFile": "./google-services.json",
+  "adaptiveIcon": {
+    "foregroundImage": "./assets/images/adaptive-icon.png",
+    "backgroundColor": "#000000"
+  },
+  "edgeToEdgeEnabled": true,
+  "package": "com.bytecode.circulodeestudios",
+  "versionCode": 3,
+  "permissions": [
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_EXTERNAL_STORAGE"
+  ]
+},
     "web": {
       "bundler": "metro",
       "output": "single",
